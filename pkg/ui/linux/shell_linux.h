@@ -100,6 +100,7 @@ typedef struct LinuxShell {
     float         ui_scale;
     float         min_w_pt;
     float         min_h_pt;
+    bool          own_frame;  // the app draws its own title bar and edges
     bool          fullscreen; // as last asked for; a hidden Wayland window comes back this way
     bool          animating;
     atomic_bool   dead;
@@ -144,6 +145,7 @@ typedef struct LinuxShell {
     struct wp_cursor_shape_device_v1 *cur_dev;
     uint32_t              cur_kind;
     uint32_t              ptr_serial;
+    uint32_t              press_serial; // the last button press, which starts a move or a resize
     bool                  ptr_inside;
     uint8_t               ptr_buttons; // bit 0 left, bit 1 right, bit 2 middle
     struct wl_output     *wl_out[MAX_OUTPUTS];
@@ -177,6 +179,7 @@ typedef struct LinuxShell {
     bool                  configured;
     int32_t               pending_w, pending_h;
     bool                  pending_full;
+    uint64_t              pending_frame, acked_frame; // UI_FRAME_IS_* bits
     bool                  acked_full; // the last acked configure was fullscreen
     double                ptr_x, ptr_y;
     bool                  axis_fine;
@@ -341,6 +344,7 @@ UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL void     wayland_clear_remap_backoff(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t wayland_frame(LinuxShell *s, uint64_t op, uint64_t arg);
 UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
 UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);

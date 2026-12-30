@@ -2047,6 +2047,12 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
     return s ? toggle_fullscreen(s) : 0;
 }
 
+uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg) {
+    BORROW_SHELL(s, host);
+    if (!s || s->is_panel || s->kind != UI_SURFACE_WAYLAND) return 0;
+    return wayland_frame(s, op, arg);
+}
+
 uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
     BORROW_SHELL(s, host);
     if (!s || !s->gpu || face > 255u) return 0;
@@ -2826,6 +2832,12 @@ uint64_t blood_linux_present(
 
 uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
     (void)host;
+    errno = ENOSYS;
+    return 0;
+}
+
+uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg) {
+    (void)host; (void)op; (void)arg;
     errno = ENOSYS;
     return 0;
 }

@@ -124,6 +124,13 @@ uint64_t blood_linux_close(uint64_t host);
 // (windowed or headless) without a host handle. Race-free and safe from any thread.
 void     blood_linux_wake_ui(void);
 uint64_t blood_linux_toggle_fullscreen(uint64_t host);
+// Window management for an app that draws its own frame. Wayland only: other backends return 0.
+// UI_FRAME_MOVE and UI_FRAME_RESIZE continue the button press the app is handling.
+enum { UI_FRAME_OWN = 1, UI_FRAME_MOVE = 2, UI_FRAME_RESIZE = 3, UI_FRAME_MINIMIZE = 4, UI_FRAME_MAXIMIZE = 5, UI_FRAME_STATE = 6 };
+// Edges for UI_FRAME_RESIZE: 1 top, 2 bottom, 4 left, 8 right, added together for a corner.
+// UI_FRAME_STATE returns these bits.
+enum { UI_FRAME_IS_MAXIMIZED = 1, UI_FRAME_IS_FULLSCREEN = 2, UI_FRAME_IS_ACTIVE = 4 };
+uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg);
 uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight);
 uint64_t blood_linux_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h);
 uint64_t blood_linux_image_release(uint64_t host, uint64_t image);

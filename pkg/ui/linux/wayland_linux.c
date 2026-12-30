@@ -885,7 +885,10 @@ static inline bool wayland_button_code(uint32_t button, uint32_t *out) {
 static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
     (void)p; (void)t;
     LinuxShell *s = d;
-    if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        s->press_serial = ser;
+        wl_clip_set_serial(s, ser);
+    }
     uint32_t btn = 0u;
     if (wayland_button_code(button, &btn)) {
         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
@@ -1050,9 +1053,15 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
     s->pending_w = w;
     s->pending_h = h;
     s->pending_full = false;
+    s->pending_frame = 0u;
     const uint32_t *st;
     wl_array_for_each(st, states) {
-        if (*st == XDG_TOPLEVEL_STATE_FULLSCREEN) s->pending_full = true;
+        if (*st == XDG_TOPLEVEL_STATE_FULLSCREEN) {
+            s->pending_full = true;
+            s->pending_frame |= UI_FRAME_IS_FULLSCREEN;
+        }
+        if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->pending_frame |= UI_FRAME_IS_MAXIMIZED;
+        if (*st == XDG_TOPLEVEL_STATE_ACTIVATED) s->pending_frame |= UI_FRAME_IS_ACTIVE;
     }
 }
 static void top_close(void *d, struct xdg_toplevel *t) {
@@ -1071,6 +1080,7 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
     xdg_surface_ack_configure(xs, ser);
     // Only a change is news: a configure sent before a fullscreen request repeats the old state.
     if (s->acked_full != s->pending_full) s->fullscreen = s->acked_full = s->pending_full;
+    s->acked_frame = s->pending_frame;
     s->configured = true;
     if (s->pending_w > 0 && s->pending_h > 0) {
         set_size(s, wayland_points(s, s->pending_w), wayland_points(s, s->pending_h));
@@ -1423,7 +1433,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
         s->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(s->deco_mgr, s->xdg_top);
         if (s->deco) {
             zxdg_toplevel_decoration_v1_add_listener(s->deco, &deco_l, s);
-            uint32_t mode = s->is_panel
+            uint32_t mode = s->is_panel || s->own_frame
                 ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
                 : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
             zxdg_toplevel_decoration_v1_set_mode(s->deco, mode);
@@ -1741,6 +1751,47 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
     if (!s->xdg_top) return 1;
     if (s->fullscreen) xdg_toplevel_set_fullscreen(s->xdg_top, NULL);
     else xdg_toplevel_unset_fullscreen(s->xdg_top);
+    wl_display_flush(s->wl_dpy);
+    return 1;
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_frame(LinuxShell *s, uint64_t op, uint64_t arg) {
+    if (s->dead || !s->xdg_base) return 0;
+    if (op == UI_FRAME_OWN) {
+        bool own = arg != 0u;
+        if (own == s->own_frame) return 1;
+        s->own_frame = own;
+        // The compositor has already sized a window opened hidden around its own frame. Drop that
+        // toplevel: showing the window makes a new one in this mode.
+        if (!ui_shell_core_is_visible(&s->core) && s->xdg_top) return wayland_set_visible(s);
+        if (s->deco) {
+            zxdg_toplevel_decoration_v1_set_mode(s->deco, s->own_frame
+                ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+                : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+            wl_display_flush(s->wl_dpy);
+        }
+        return 1;
+    }
+    if (op == UI_FRAME_STATE) return s->acked_frame;
+    if (!s->xdg_top) return 0;
+    switch (op) {
+        case UI_FRAME_MOVE:
+        case UI_FRAME_RESIZE: {
+            bool edges = arg != 0u && arg <= 10u && (arg & 3u) != 3u && (arg & 12u) != 12u;
+            if (!s->wl_seat || !s->ptr_buttons || (op == UI_FRAME_RESIZE && !edges)) return 0;
+            if (op == UI_FRAME_MOVE) xdg_toplevel_move(s->xdg_top, s->wl_seat, s->press_serial);
+            else xdg_toplevel_resize(s->xdg_top, s->wl_seat, s->press_serial, (uint32_t)arg);
+            // The compositor takes the pointer, so the release never arrives here.
+            s->ptr_buttons = 0u;
+            break;
+        }
+        case UI_FRAME_MINIMIZE: xdg_toplevel_set_minimized(s->xdg_top); break;
+        case UI_FRAME_MAXIMIZE:
+            if (s->acked_frame & UI_FRAME_IS_MAXIMIZED) xdg_toplevel_unset_maximized(s->xdg_top);
+            else xdg_toplevel_set_maximized(s->xdg_top);
+            break;
+        default: return 0;
+    }
     wl_display_flush(s->wl_dpy);
     return 1;
 }

@@ -148,6 +148,7 @@ test "LinuxShell supports SurfaceMode with Wayland/X11 markers and fail-closed E
             "blood_linux_poll(",
             "blood_linux_present(",
             "blood_linux_toggle_fullscreen(",
+            "blood_linux_frame(",
             "blood_linux_font(",
             "blood_linux_image(",
             "blood_linux_image_release(",
