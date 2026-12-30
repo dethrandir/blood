@@ -194,6 +194,10 @@ priv fn pkg_flags(what: str) -> Option<Vec<str>> needs { std.sys.Process } fails
         if xr.status is std.sys.Exit.Code { code: 0 } {
             for f in std.text.split_whitespace(xr.stdout) { flags.push(f.clone()) }
         }
+        let cr = run(["pkg-config", what.clone(), "cairo"])?
+        if cr.status is std.sys.Exit.Code { code: 0 } {
+            for f in std.text.split_whitespace(cr.stdout) { flags.push(f.clone()) }
+        }
         Option<Vec<str>>.Some { value: flags }
     } else {
         Option<Vec<str>>.None
@@ -1322,8 +1326,8 @@ priv fn run_wayland_probe(probe: str) -> bool needs { std.sys.Fs, std.sys.Env, s
     defer std.r#test.TempDir.close_quiet(move td)
     let cpath: str = td.join("wayland.c")?
     let bpath: str = td.join("wayland.bin")?
-    // No probe links the GPU, so every one needs its limit.
-    std.sys.write_text(cpath, "${probe}\nuint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }\n")?
+    // No probe links the GPU, so every one needs its limit, and most need its image upload.
+    std.sys.write_text(cpath, "${probe}\nuint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }\n__attribute__((weak)) uint32_t ui_gpu_upload_image(UiGpu *, uint32_t image, const uint8_t *, uint64_t, uint32_t, uint32_t) { return image; }\n")?
     let argv: Vec<str> = ["clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-pthread", "-I."]
     for f in cflags { argv.push(f.clone()) }
     for a in [
@@ -4607,7 +4611,7 @@ int main(void) {
 test "X11 and Wayland snapshot modifiers on pointer down, move, up and scroll" {
     if std.os.target_os() != 0u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let flags = run(["pkg-config", "--cflags", "--libs", "wayland-client", "xkbcommon", "xcb"])?
+        let flags = run(["pkg-config", "--cflags", "--libs", "wayland-client", "xkbcommon", "xcb", "freetype2", "harfbuzz", "fontconfig", "cairo"])?
         if !(flags.status is std.sys.Exit.Code { code: 0 }) { return }
         let td = std.r#test.TempDir.with_prefix("ui_linux_pointer")?
         defer std.r#test.TempDir.close_quiet(move td)
