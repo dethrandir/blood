@@ -45,6 +45,9 @@ _Static_assert(SHAPE_CACHE_MAX_GLYPHS <= SHAPE_INIT_CAP, "SHAPE_CACHE_MAX_GLYPHS
 #define GLYPH_SINGLE_BIN_PX 128u
 // The fallback face takes the slot after the last registrable one.
 #define FALLBACK_SLOT UI_FACE_SLOTS
+// Faces found for characters both the run's face and the fallback lack come after it.
+#define EXTRA_FACES   16u
+#define COVER_CACHE   256u
 
 // Where a face slot's glyphs come from: a font file and the face inside it.
 typedef struct {
@@ -109,6 +112,10 @@ struct UiText {
     float        scale;
     FaceFile     faces[UI_FACE_SLOTS];
     FaceFile     fallback;
+    FaceFile     extra[EXTRA_FACES];
+    uint32_t     extra_count;
+    // Which slot draws a character, by its low bits. slot 0 marks a free entry.
+    struct { uint32_t cp, slot; } cover[COVER_CACHE];
     SizedFont    fonts[FONT_CACHE];
     uint64_t     clock;
     GlyphEntry   glyphs[GLYPH_CAP];
@@ -259,6 +266,8 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
     const FaceFile *ff;
     if (slot == FALLBACK_SLOT) {
         ff = &t->fallback;
+    } else if (slot > FALLBACK_SLOT && slot - FALLBACK_SLOT <= t->extra_count) {
+        ff = &t->extra[slot - FALLBACK_SLOT - 1u];
     } else {
         if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
         ff = &t->faces[slot];
@@ -321,6 +330,43 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
     f->last_use = ++t->clock;
     f->used = true;
     return f;
+}
+
+// The slot of a face that covers 'cp'; the plain fallback when no font does.
+static uint32_t cover_slot(UiText *t, uint32_t cp) {
+    uint32_t at = cp % COVER_CACHE;
+    if (t->cover[at].slot != 0u && t->cover[at].cp == cp) return t->cover[at].slot;
+    uint32_t slot = FALLBACK_SLOT;
+    FaceFile found = { .set = false };
+    if (ui_fc_find_covering(cp, found.path, sizeof(found.path), &found.index)) {
+        found.set = true;
+        for (uint32_t i = 0; i < t->extra_count && slot == FALLBACK_SLOT; i++) {
+            if (t->extra[i].index == found.index && strcmp(t->extra[i].path, found.path) == 0) slot = FALLBACK_SLOT + 1u + i;
+        }
+        // Slots are never reused: cached glyphs and shapes name them.
+        if (slot == FALLBACK_SLOT && t->extra_count < EXTRA_FACES) {
+            t->extra[t->extra_count++] = found;
+            slot = FALLBACK_SLOT + t->extra_count;
+        }
+    }
+    t->cover[at].cp = cp;
+    t->cover[at].slot = slot;
+    return slot;
+}
+
+// The face for what 'f' and the fallback 'fb' both lack, chosen by the run's first such character.
+static SizedFont *covering_font(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, uint16_t size_milli) {
+    for (uint32_t i = 0; i < len; i++) {
+        if (s[i] < 0xC2u) continue;
+        uint32_t cp = ui_utf8_scalar_at(s, len, i);
+        // Joiners, variation selectors and private use have no glyph of their own to look for.
+        if (cp < 0xA0u || cp == 0xFFFDu || (cp >= 0x200Bu && cp <= 0x200Fu) || (cp >= 0xFE00u && cp <= 0xFE0Fu) ||
+            (cp >= 0xE000u && cp <= 0xF8FFu) || cp >= 0xE0000u) continue;
+        if (FT_Get_Char_Index(f->ft, cp) != 0u || (fb && FT_Get_Char_Index(fb->ft, cp) != 0u)) continue;
+        uint32_t slot = cover_slot(t, cp);
+        return slot == FALLBACK_SLOT ? fb : get_font(t, slot, size_milli);
+    }
+    return fb;
 }
 
 static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
@@ -776,6 +822,7 @@ uint32_t ui_text_shape_band(
         if (fb && !fb->used) fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
         if (fb == f) fb = NULL;
         const uint8_t *s = text_bytes + tr->byte_off;
+        fb = covering_font(t, f, fb, s, tr->byte_len, tr->size_milli);
         em.zoom = ui_run_scale(tr);
         em.zoom_y = ui_run_scale_y(tr, em.zoom);
         TextRun natural;

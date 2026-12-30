@@ -45,6 +45,36 @@ static inline bool ui_fc_copy_file(
     return true;
 }
 
+// Finds an outline face that covers 'cp', closest to monospace. False when no font has it.
+static inline bool ui_fc_find_covering(uint32_t cp, char *path, size_t cap, int *index_out) {
+    FcCharSet *cs = FcCharSetCreate();
+    if (!cs) return false;
+    FcPattern *pat = NULL;
+    if (FcCharSetAddChar(cs, (FcChar32)cp)) {
+        pat = FcPatternBuild(NULL, FC_FAMILY, FcTypeString, (const FcChar8 *)"monospace",
+                             FC_CHARSET, FcTypeCharSet, cs, FC_SCALABLE, FcTypeBool, FcTrue,
+                             FC_COLOR, FcTypeBool, FcFalse, (char *)NULL);
+    }
+    bool ok = false;
+    if (pat) {
+        FcConfigSubstitute(NULL, pat, FcMatchPattern);
+        FcDefaultSubstitute(pat);
+        FcResult res = FcResultNoMatch;
+        FcFontSet *all = FcFontSort(NULL, pat, FcTrue, NULL, &res);
+        for (int i = 0; all && i < all->nfont && !ok; i++) {
+            FcCharSet *has = NULL;
+            FcBool color = FcFalse;
+            if (FcPatternGetCharSet(all->fonts[i], FC_CHARSET, 0, &has) != FcResultMatch || !FcCharSetHasChar(has, (FcChar32)cp)) continue;
+            if (FcPatternGetBool(all->fonts[i], FC_COLOR, 0, &color) == FcResultMatch && color == FcTrue) continue;
+            ok = ui_fc_copy_file(all->fonts[i], path, cap, index_out, NULL);
+        }
+        if (all) FcFontSetDestroy(all);
+        FcPatternDestroy(pat);
+    }
+    FcCharSetDestroy(cs);
+    return ok;
+}
+
 // Matches a family at 'weight'; 'exact' requires FC_FAMILY to equal 'name'.
 static inline bool ui_fc_find_family(
     const char *name, int weight, bool exact,

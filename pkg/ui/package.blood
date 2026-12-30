@@ -37,6 +37,7 @@ Package {
             libs: [
                 "optional=wayland-client",
                 "optional=xkbcommon",
+                "optional=cairo",
                 "optional=xcb",
                 "optional=xcb-randr",
                 "optional=wgpu_native",

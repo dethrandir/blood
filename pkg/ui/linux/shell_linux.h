@@ -278,6 +278,10 @@ typedef struct LinuxShell {
     bool      theme_light;
 
     // Reusable per-shell scratch buffers for lowering IconRun entries into TextRuns.
+    struct UiEmoji *emoji;       // colour emoji texture, made when the first one is drawn
+    bool      emoji_failed;      // no colour face: do not look again
+    ImageInst *emoji_images;     // the caller's images, then this frame's emoji
+    size_t    emoji_images_cap;
     TextRun  *icon_runs;
     size_t    icon_runs_cap;
     uint8_t  *icon_text;

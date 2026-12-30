@@ -1541,6 +1541,8 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
 // not implemented yet; this keeps SF Symbols, file icons, and emoji visible on Linux without adding
 // a private PUA face slot.
 #include "../ui_icons.h"
+#include "fc_linux.h"
+#include "emoji_linux.h"
 
 static void *linux_ensure_buf(void *ptr, size_t *cap, size_t need, size_t elem_size) {
     if (need <= *cap) return ptr;
@@ -1668,6 +1670,44 @@ static bool linux_filter_oob_caller_clips(
     return true;
 }
 
+#ifdef UI_LINUX_HAS_EMOJI
+// Adds an emoji icon to the frame's images. False leaves it to the monochrome text path.
+static bool linux_emoji_image(
+    LinuxShell *s, const IconRun *ic, const uint8_t *text, float scale, uint32_t clip_cn,
+    const ImageInst *images, uint32_t in, uint32_t *added
+) {
+    if (s->emoji_failed || (ic->kind & UI_ICON_KIND_MASK) != UI_ICON_EMOJI) return false;
+    if (!s->emoji && !(s->emoji = emoji_create())) { s->emoji_failed = true; return false; }
+    if (s->emoji->full && *added == 0u) emoji_clear(s->emoji);
+    float side = fminf(ic->rect[2], ic->rect[3]);
+    float px = roundf(side * scale);
+    float uv[4];
+    if (!(px >= 4.0f) || !(px <= 256.0f) || !emoji_find(s->emoji, text + ic->byte_off, ic->byte_len, (uint32_t)px, uv)) return false;
+    uint32_t flags = (ui_icon_band(ic) << 8) | ((ic->kind & UI_ICON_OVERLAY) != 0u ? UI_FLAG_OVERLAY : 0u);
+    if ((ic->kind & UI_ICON_CLIP_INDEX) != 0u) {
+        uint32_t slot = 0u;
+        memcpy(&slot, &ic->clip, sizeof(slot));
+        if (slot >= clip_cn) return false;
+        flags |= 32u | (slot << 16);
+    }
+    if (in == UINT32_MAX - *added) return false;
+    ImageInst *buf = (ImageInst *)linux_ensure_buf(s->emoji_images, &s->emoji_images_cap, (size_t)in + *added + 1u, sizeof(ImageInst));
+    if (!buf) return false;
+    s->emoji_images = buf;
+    if (*added == 0u && in > 0u) memcpy(buf, images, (size_t)in * sizeof(ImageInst));
+    // On the pixel grid, so one texel is one pixel.
+    float x = roundf((ic->rect[0] + (ic->rect[2] - side) * 0.5f) * scale) / scale;
+    float y = roundf((ic->rect[1] + (ic->rect[3] - side) * 0.5f) * scale) / scale;
+    float a = (float)ic->rgba[3] / 255.0f;
+    buf[in + *added] = (ImageInst){
+        .rect = { x, y, px / scale, px / scale }, .clip = ic->clip, .uv = { uv[0], uv[1], uv[2], uv[3] },
+        .tint = { (_Float16)a, (_Float16)a, (_Float16)a, (_Float16)a }, .image = EMOJI_IMAGE, .flags = flags,
+    };
+    (*added)++;
+    return true;
+}
+#endif
+
 static void linux_lower_icons(
     LinuxShell *s,
     const IconRun *icons, uint64_t icon_count,
@@ -1702,6 +1742,7 @@ static void linux_lower_icons(
         if (linux_caller_run_valid(&runs[i], text_bytes, text_len, orig_cn)) caller_res++;
     }
 
+    uint32_t emoji_added = 0u;
     for (uint32_t i = 0u; i < in_n; i++) {
         // Stop once even a single 0-clip lowered icon would displace a valid caller TextRun.
         if ((uint64_t)out_cn + (uint64_t)ic_out + (uint64_t)caller_res + 1uLL > (uint64_t)UI_CLIP_CAP) break;
@@ -1712,6 +1753,9 @@ static void linux_lower_icons(
         if (!isfinite(ic->rect[0]) || !isfinite(ic->rect[1]) ||
             !isfinite(ic->rect[2]) || !isfinite(ic->rect[3])) continue;
         if (!(ic->rect[2] > 1.0f) || !(ic->rect[3] > 1.0f)) continue;
+#ifdef UI_LINUX_HAS_EMOJI
+        if (linux_emoji_image(s, ic, text_bytes, scale, orig_cn, *eff_images, *eff_in, &emoji_added)) continue;
+#endif
 
         TextRun tr;
         memset(&tr, 0, sizeof(tr));
@@ -1860,6 +1904,13 @@ static void linux_lower_icons(
         s->icon_runs[ic_out++] = tr;
     }
 
+#ifdef UI_LINUX_HAS_EMOJI
+    if (emoji_added > 0u && emoji_upload(s->emoji, s->gpu)) {
+        *eff_images = s->emoji_images;
+        *eff_in += emoji_added;
+    }
+#endif
+    (void)emoji_added;
     if (ic_out == 0u) return;
     uint32_t lowered_count = ic_out;
 
@@ -2154,6 +2205,10 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
         }
     }
     pthread_mutex_unlock(&g_linux_slot_mu);
+#ifdef UI_LINUX_HAS_EMOJI
+    emoji_destroy(s->emoji);
+#endif
+    free(s->emoji_images);
     free(s->icon_runs);
     free(s->icon_text);
     free(s->icon_clips);
