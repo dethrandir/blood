@@ -140,6 +140,23 @@ test "load_kitty_transfer File enforces bounds, symlinks, dirs, blocked prefixes
     }
 }
 
+test "load_kitty_transfer File does not reach /proc or /sys through a symlinked directory" {
+    if std.os.target_os() != 0u8 {
+        return
+    }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, KittyTransferSys } {
+        let td = std.r#test.TempDir.with_prefix("kitty_transfer_link")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let lim: KittyTransferLimits = KittyTransferLimits.local_with_tmpdir(.None)
+        for (name, target, leaf) in [("p", "/proc/self", "status"), ("s", "/sys/kernel", "profiling")] {
+            let dir: str = td.join(name)?
+            std.sys.Fs.symlink(target, dir)?
+            let path: str = std.text.concat(dir, std.text.concat("/", leaf))
+            assert load_kitty_transfer(ktt_req(.File, path, 0u64, 0u64, 4096u64), lim) is .Err(.AccessDenied)
+        }
+    }
+}
+
 test "load_kitty_transfer TempFile validates root, marker, traversal, symlinks, and unlinks safely" {
     if std.os.target_os() >= 2u8 {
         return
@@ -167,6 +184,14 @@ test "load_kitty_transfer TempFile validates root, marker, traversal, symlinks, 
         std.sys.Fs.write(ok_path, ktt_bytes_vec(b"abcdef"))?
         assert ktt_ok_eq(load_kitty_transfer(ktt_req(.TempFile, ok_path, 1u64, 3u64, 64u64), lim), b"bcd")
         assert !(std.sys.Fs.exists(ok_path)?)
+
+        // The marker must be in the file's own name, not only in a directory above it.
+        let marked_dir: str = td.join("allowed/tty-graphics-protocol-d")?
+        std.sys.Fs.create_dir_mode(marked_dir, 448u32)?
+        let under_marked: str = td.join("allowed/tty-graphics-protocol-d/keep.bin")?
+        std.sys.Fs.write(under_marked, ktt_bytes_vec(b"keep"))?
+        assert load_kitty_transfer(ktt_req(.TempFile, under_marked, 0u64, 0u64, 64u64), lim) is .Err(_)
+        assert std.sys.Fs.exists(under_marked)?
 
         // Missing `tty-graphics-protocol` marker is rejected and NOT deleted.
         let no_marker: str = td.join("allowed/plain.bin")?

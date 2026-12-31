@@ -22,6 +22,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -285,6 +286,21 @@ static bool kt_is_blocked_file_path(const uint8_t *path, uint64_t path_len) {
         || kt_has_segment_prefix(rest, rest_len, "sys", 3u);
 }
 
+/* The lexical check above cannot see a symlinked directory, so ask where the open file really is. */
+static bool kt_fd_is_blocked(int fd) {
+#if defined(__linux__)
+    char link[64];
+    char real[BLOOD_KT_MAX_PATH + 1u];
+    (void)snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, real, sizeof(real));
+    return n <= 0 || (size_t)n >= sizeof(real)
+        || kt_is_blocked_file_path((const uint8_t *)real, (uint64_t)n);
+#else
+    (void)fd;
+    return false;
+#endif
+}
+
 static bool kt_valid_rel_path(const uint8_t *rel, uint64_t rel_len) {
     if (rel == NULL || rel_len == 0u || rel_len > BLOOD_KT_MAX_PATH) {
         return false;
@@ -317,37 +333,15 @@ static bool kt_valid_rel_path(const uint8_t *rel, uint64_t rel_len) {
     return false;
 }
 
-static bool kt_joined_contains_marker(
-    const uint8_t *dir,
-    uint64_t dir_len,
-    const uint8_t *rel,
-    uint64_t rel_len
-) {
+static bool kt_leaf_contains_marker(const uint8_t *rel, uint64_t rel_len) {
     static const char marker[] = BLOOD_KT_TEMP_MARKER;
     const uint64_t marker_len = (uint64_t)(sizeof(marker) - 1u);
-    uint64_t total = dir_len + 1u + rel_len;
-    if (total < marker_len) {
-        return false;
+    uint64_t at = rel_len;
+    while (at > 0u && rel[at - 1u] != (uint8_t)'/') {
+        at--;
     }
-    uint64_t limit = total - marker_len;
-    for (uint64_t i = 0u; i <= limit; i++) {
-        uint64_t j = 0u;
-        while (j < marker_len) {
-            uint64_t pos = i + j;
-            uint8_t ch;
-            if (pos < dir_len) {
-                ch = dir[pos];
-            } else if (pos == dir_len) {
-                ch = (uint8_t)'/';
-            } else {
-                ch = rel[pos - dir_len - 1u];
-            }
-            if (ch != (uint8_t)marker[j]) {
-                break;
-            }
-            j++;
-        }
-        if (j == marker_len) {
+    for (; at + marker_len <= rel_len; at++) {
+        if (memcmp(rel + at, marker, (size_t)marker_len) == 0) {
             return true;
         }
     }
@@ -397,7 +391,7 @@ int32_t blood_ui_terminal_kt_file_take(
         (void)close(fd);
         return kt_map_errno(err);
     }
-    if (!S_ISREG(st.st_mode) || st.st_size < 0) {
+    if (!S_ISREG(st.st_mode) || st.st_size < 0 || kt_fd_is_blocked(fd)) {
         (void)close(fd);
         return BLOOD_KT_ACCESS_DENIED;
     }
@@ -441,7 +435,7 @@ int32_t blood_ui_terminal_kt_temp_take(
     if (dir_len + 1u + rel_len > BLOOD_KT_MAX_PATH) {
         return BLOOD_KT_INVALID_PATH;
     }
-    if (!kt_joined_contains_marker(dir_ptr, dir_len, rel_ptr, rel_len)) {
+    if (!kt_leaf_contains_marker(rel_ptr, rel_len)) {
         return BLOOD_KT_INVALID_PATH;
     }
 
