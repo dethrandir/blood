@@ -2116,6 +2116,12 @@ uint64_t blood_linux_gpu(uint64_t host, uint64_t op) {
     return s && s->gpu ? (uint64_t)ui_gpu_poll(s->gpu) : 2u;
 }
 
+// 1 while the compositor has not yet taken the last frame: presenting now would wait for it.
+uint64_t blood_linux_pending(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && s->kind == UI_SURFACE_WAYLAND && s->frame_cb && !s->frame_skipped;
+}
+
 uint64_t blood_linux_refresh(uint64_t host) {
     BORROW_SHELL(s, host);
     return s && s->kind == UI_SURFACE_WAYLAND ? wayland_refresh_mhz(s) : 0u;
@@ -2927,6 +2933,11 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
 uint64_t blood_linux_gpu(uint64_t host, uint64_t op) {
     (void)host; (void)op;
     return 1;
+}
+
+uint64_t blood_linux_pending(uint64_t host) {
+    (void)host;
+    return 0;
 }
 
 uint64_t blood_linux_refresh(uint64_t host) {
