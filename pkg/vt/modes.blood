@@ -284,6 +284,20 @@ pub struct Modes {
     pub in_band_resize: bool,
     pub win32_input: bool,
     pub reverse_video: bool,
+    /// One bit for each mode XTSAVE has stored, and its value then.
+    priv saved_set: u32,
+    priv saved_on: u32,
+}
+
+/// Stores a mode for XTRESTORE under its bit.
+pub fn Modes.save_mode(mut m: Modes, bit: u32, on: bool) {
+    m.saved_set = m.saved_set | bit
+    m.saved_on = if on { m.saved_on | bit } else { m.saved_on & (bit ^ 0xFFFFFFFFu32) }
+}
+
+/// What XTSAVE stored under `bit`, if anything.
+pub fn Modes.saved_mode(m: Modes, bit: u32) -> Option<bool> {
+    if (m.saved_set & bit) == 0u32 { .None } else { .Some((m.saved_on & bit) != 0u32) }
 }
 
 pub fn Modes.default() -> Modes {
@@ -315,6 +329,8 @@ pub fn Modes.default() -> Modes {
         in_band_resize: false,
         win32_input: false,
         reverse_video: false,
+        saved_set: 0u32,
+        saved_on: 0u32,
     }
 }
 

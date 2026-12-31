@@ -2595,6 +2595,17 @@ priv fn screen_dispatch_esc(mut s: Screen, mut modes: Modes, csi: CsiParams, mut
     }
 }
 
+/// The private modes XTSAVE keeps: switches that only turn something on or off. Screen switching,
+/// origin, margins and synchronized output also move things, so a restore leaves them alone.
+const SAVEABLE_MODES: [u64; 17] = [1, 5, 7, 9, 12, 25, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1016, 2004, 2031]
+
+priv fn saveable_bit(mode: u64) -> Option<u32> {
+    for i in 0u64..SAVEABLE_MODES.len() {
+        if SAVEABLE_MODES[i] == mode { return .Some(1u32 << i.to_u32()) }
+    }
+    .None
+}
+
 priv fn set_dec_mode(mut s: Screen, mut modes: Modes, mut sink: TermSink, pixel_size: Option<PixelSize>, mode: u64, on: bool) {
     match mode {
         1u64 => { modes.app_cursor = on },
@@ -2941,6 +2952,21 @@ priv fn screen_dispatch_csi(mut s: Screen, mut modes: Modes, csi: CsiParams, mut
                     }
                 }
                 i += 1u64
+            }
+        } else if csi.inter_len == 0u8 && (final_b == 's' || final_b == 'r') {
+            // XTSAVE and XTRESTORE. Without a parameter they take every mode they can.
+            let restore: bool = final_b == 'r'
+            let n: u64 = csi.len.to_u64()
+            let count: u64 = if n == 0u64 { SAVEABLE_MODES.len() } else { n }
+            for i in 0u64..count {
+                if n > 0u64 && csi.is_sub(i) { continue }
+                let mode: u64 = if n == 0u64 { SAVEABLE_MODES[i] } else { csi.param(i, 0u64) }
+                let .Some(bit) = saveable_bit(mode) else { continue }
+                if !restore {
+                    modes.save_mode(bit, query_dec_mode(modes, mode) == DecrqmStatus.from_bool(true))
+                } else if modes.saved_mode(bit) is .Some(on) {
+                    set_dec_mode(mut s, mut modes, mut sink, pixel_size, mode, on)
+                }
             }
         } else if csi.inter_len == 0u8 && final_b == 'J' {
             op_erase_display(mut s, csi.primary_val(0u64, 0u64), .Selective)

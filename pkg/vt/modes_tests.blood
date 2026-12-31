@@ -76,3 +76,19 @@ test "alt-screen mode clears pending_wrap on repeated ?1049h and ?1047l" {
     assert (wide.cell(0, 3).width() is .WideHead) && wide.style_at(0, 3).fg() == .Indexed(1)
     assert wide.row_text(1) == "한"
 }
+
+test "XTRESTORE puts back what XTSAVE stored, as kitty's kittens use it" {
+    let t = Terminal.new(6, 20)
+    t.feed(std.bytes.of_str("\x1b[?2004h\x1b[?s\x1b[?1004h\x1b[?2004l\x1b[?25l"))
+    assert t.modes().focus_events && !t.modes().bracketed_paste && !t.modes().cursor_visible
+    t.feed(std.bytes.of_str("\x1b[?r"))
+    assert !t.modes().focus_events && t.modes().bracketed_paste && t.modes().cursor_visible
+}
+
+test "XTSAVE and XTRESTORE act on the modes they name, and nothing unsaved changes" {
+    let t = Terminal.new(6, 20)
+    t.feed(std.bytes.of_str("\x1b[?1004h\x1b[?r"))
+    assert t.modes().focus_events
+    t.feed(std.bytes.of_str("\x1b[?1004s\x1b[?1004l\x1b[?2004h\x1b[?1004r\x1b[?2004r"))
+    assert t.modes().focus_events && t.modes().bracketed_paste
+}
