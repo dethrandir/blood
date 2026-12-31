@@ -390,6 +390,31 @@ int main(int argc, char **argv) {
     }
 }
 
+test "the refresh rate follows the outputs a Wayland window is on, the fastest of them" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let probe = r##"#include "pkg/ui/linux/shell_linux.c"
+#include <assert.h>
+int main(void) {
+    static LinuxShell s;
+    assert(wayland_refresh_mhz(&s) == 0u);
+    s.out_n = 2;
+    s.out_mhz[0] = 60000;
+    s.out_mhz[1] = 200060;
+    assert(wayland_refresh_mhz(&s) == 200060u);
+    s.out_shows[0] = true;
+    assert(wayland_refresh_mhz(&s) == 60000u);
+    s.out_shows[1] = true;
+    assert(wayland_refresh_mhz(&s) == 200060u);
+    s.out_shows[0] = false;
+    assert(wayland_refresh_mhz(&s) == 200060u);
+    return 0;
+}
+"##
+        assert run_wayland_probe(probe)?
+    }
+}
+
 test "a Linux shell built without wgpu reports how to rebuild before trying a display" {
     if std.os.target_os() != 0u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {

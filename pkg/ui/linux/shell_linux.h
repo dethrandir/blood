@@ -160,6 +160,7 @@ typedef struct LinuxShell {
     int32_t               out_transform[MAX_OUTPUTS];
     uint32_t              out_name[MAX_OUTPUTS];
     bool                  out_shows[MAX_OUTPUTS]; // the window is on this output
+    int32_t               out_mhz[MAX_OUTPUTS];   // refresh of the current mode, 0 when not said
     uint32_t              out_n;
     uint32_t              active_out;
     bool                  has_active_out;
@@ -352,6 +353,7 @@ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL void     wayland_clear_remap_backoff(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_frame(LinuxShell *s, uint64_t op, uint64_t arg);
+UI_LINUX_INTERNAL uint32_t wayland_refresh_mhz(const LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const char *token);
 UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);

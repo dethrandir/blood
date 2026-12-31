@@ -2116,6 +2116,11 @@ uint64_t blood_linux_gpu(uint64_t host, uint64_t op) {
     return s && s->gpu ? (uint64_t)ui_gpu_poll(s->gpu) : 2u;
 }
 
+uint64_t blood_linux_refresh(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && s->kind == UI_SURFACE_WAYLAND ? wayland_refresh_mhz(s) : 0u;
+}
+
 uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg) {
     BORROW_SHELL(s, host);
     if (!s || s->is_panel || s->kind != UI_SURFACE_WAYLAND) return 0;
@@ -2922,6 +2927,11 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
 uint64_t blood_linux_gpu(uint64_t host, uint64_t op) {
     (void)host; (void)op;
     return 1;
+}
+
+uint64_t blood_linux_refresh(uint64_t host) {
+    (void)host;
+    return 0;
 }
 
 uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg) {

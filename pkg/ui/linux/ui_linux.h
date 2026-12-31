@@ -132,6 +132,8 @@ enum { UI_FRAME_OWN = 1, UI_FRAME_MOVE = 2, UI_FRAME_RESIZE = 3, UI_FRAME_MINIMI
 enum { UI_FRAME_IS_MAXIMIZED = 1, UI_FRAME_IS_FULLSCREEN = 2, UI_FRAME_IS_ACTIVE = 4 };
 uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg);
 uint64_t blood_linux_gpu(uint64_t host, uint64_t op);
+// The refresh rate in mHz of the display the window is on, 0 when the compositor does not say.
+uint64_t blood_linux_refresh(uint64_t host);
 // Asks the compositor to bring the window forward with an xdg-activation token that another program
 // handed over, such as a clicked notification. The compositor decides. Wayland only.
 uint64_t blood_linux_activate(uint64_t host, const uint8_t *token, uint64_t token_len);
