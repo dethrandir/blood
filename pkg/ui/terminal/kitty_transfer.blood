@@ -126,7 +126,7 @@ priv fn kt_push_temp_dir(mut dirs: Vec<str>, raw: str) {
 
 /// Enables local `t=f`, `t=t`, and `t=s` transfers with `t=t` deletion restricted to `tmpdir`
 /// (when absolute, non-empty, non-root, NUL-free, and free of `.` or `..` segments), `"/tmp"`,
-/// and `"/private/tmp"`.
+/// `"/private/tmp"`, and `"/dev/shm"` (where `kitten icat` puts its temp files on Linux).
 pub fn KittyTransferLimits.local_with_tmpdir(tmpdir: Option<str>) -> KittyTransferLimits {
     let dirs: Vec<str> = Vec.new<str>()
     if tmpdir is .Some(dir) {
@@ -134,6 +134,7 @@ pub fn KittyTransferLimits.local_with_tmpdir(tmpdir: Option<str>) -> KittyTransf
     }
     kt_push_temp_dir(mut dirs, "/tmp")
     kt_push_temp_dir(mut dirs, "/private/tmp")
+    kt_push_temp_dir(mut dirs, "/dev/shm")
     KittyTransferLimits {
         allow_file: true,
         allow_temp_file: true,
