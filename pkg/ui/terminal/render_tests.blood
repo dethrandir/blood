@@ -1522,6 +1522,12 @@ priv fn coalesced_prompt_tick_fill(script: str, text: ui.OutlineText, marks_id: 
     .None
 }
 
+test "a suspended command gets a neutral mark, not the failed one" {
+    let pane = PaneState.new(6, 40, .Dark)
+    rnt_feed(mut pane, "\x1b]133;A\x07$ sleep 9\r\n\x1b]133;D;148\x07\x1b]133;A\x07$ ")
+    assert pane.snap_prompts[0] == PromptEntry { abs_row: 0, status: .Stopped }
+}
+
 test "OSC 133 prompt marks snapshot exit status, render gutter marks, and coalesce scrollbar ticks by severity" {
     let pane = PaneState.new(6, 40, .Dark)
     pane.cursor_blink_enabled = false

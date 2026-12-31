@@ -741,6 +741,8 @@ priv enum PromptStatus {
     /// Active prompt, running command, or command finished without an explicit exit code.
     Pending,
     Succeeded,
+    /// Suspended (exit status 148, 128 and SIGTSTP). The user did that, so it is not a failure.
+    Stopped,
     Failed,
 }
 
@@ -771,7 +773,7 @@ priv fn rebuild_snap_prompts(term: vt.Terminal, snap: vt.Snapshot, mut out: Vec<
         }
         let status: PromptStatus = match marks.exit_code_at(i) {
             .None => .Pending,
-            .Some(code) => if code == 0 { .Succeeded } else { .Failed },
+            .Some(code) => if code == 0 { .Succeeded } else if code == 148 { .Stopped } else { .Failed },
         }
         let sequence = marks.sequence_at(i) ?? 0
         let len = out.len()

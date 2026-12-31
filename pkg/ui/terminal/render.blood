@@ -2219,7 +2219,8 @@ priv fn prompt_status_rank(status: PromptStatus) -> u8 {
     match status {
         .Pending => 0,
         .Succeeded => 1,
-        .Failed => 2,
+        .Stopped => 2,
+        .Failed => 3,
     }
 }
 
@@ -2227,6 +2228,7 @@ priv fn prompt_status_color(theme: Theme, status: PromptStatus, alpha_scale: f32
     match status {
         .Pending => srgb_to_ui(theme.fg, 0.22 * alpha_scale),
         .Succeeded => srgb_to_ui(theme.ansi[2], 0.32 * alpha_scale),
+        .Stopped => srgb_to_ui(theme.fg, 0.40 * alpha_scale),
         .Failed => srgb_to_ui(theme.ansi[1], 0.90 * alpha_scale),
     }
 }
