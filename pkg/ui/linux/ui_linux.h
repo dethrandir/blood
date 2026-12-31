@@ -131,6 +131,9 @@ enum { UI_FRAME_OWN = 1, UI_FRAME_MOVE = 2, UI_FRAME_RESIZE = 3, UI_FRAME_MINIMI
 // UI_FRAME_STATE returns these bits.
 enum { UI_FRAME_IS_MAXIMIZED = 1, UI_FRAME_IS_FULLSCREEN = 2, UI_FRAME_IS_ACTIVE = 4 };
 uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg);
+// Asks the compositor to bring the window forward with an xdg-activation token that another program
+// handed over, such as a clicked notification. The compositor decides. Wayland only.
+uint64_t blood_linux_activate(uint64_t host, const uint8_t *token, uint64_t token_len);
 uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight);
 uint64_t blood_linux_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h);
 uint64_t blood_linux_image_release(uint64_t host, uint64_t image);

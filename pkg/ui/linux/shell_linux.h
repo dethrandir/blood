@@ -11,6 +11,7 @@
 #include "third_party/xdg-shell-client-protocol.h"
 #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
 #include "third_party/cursor-shape-v1-client-protocol.h"
+#include "third_party/xdg-activation-v1-client-protocol.h"
 #if UI_LINUX_HAS_TEXT_INPUT
 #include "third_party/text-input-unstable-v3-client-protocol.h"
 #endif
@@ -144,6 +145,7 @@ typedef struct LinuxShell {
     struct wl_pointer    *wl_ptr;
     struct wp_cursor_shape_manager_v1 *cur_mgr;
     struct wp_cursor_shape_device_v1 *cur_dev;
+    struct xdg_activation_v1 *act_mgr;
     uint32_t              cur_kind;
     uint32_t              ptr_serial;
     uint32_t              press_serial; // the last button press, which starts a move or a resize
@@ -350,6 +352,7 @@ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL void     wayland_clear_remap_backoff(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_frame(LinuxShell *s, uint64_t op, uint64_t arg);
+UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const char *token);
 UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
 UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);

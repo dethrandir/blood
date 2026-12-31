@@ -1331,6 +1331,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0 && !s->cur_mgr) {
         s->cur_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
+    } else if (strcmp(iface, xdg_activation_v1_interface.name) == 0 && !s->act_mgr) {
+        s->act_mgr = wl_registry_bind(reg, name, &xdg_activation_v1_interface, 1);
 #if UI_LINUX_HAS_TEXT_INPUT
     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
@@ -1462,6 +1464,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     release_wl_keyboard(s);
     release_wl_pointer(s);
     if (s->cur_mgr) { wp_cursor_shape_manager_v1_destroy(s->cur_mgr); s->cur_mgr = NULL; }
+    if (s->act_mgr) { xdg_activation_v1_destroy(s->act_mgr); s->act_mgr = NULL; }
     s->cur_kind = UI_CURSOR_DEFAULT;
     s->ptr_serial = 0u;
     if (s->wl_seat) {
@@ -1751,6 +1754,13 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
     if (!s->xdg_top) return 1;
     if (s->fullscreen) xdg_toplevel_set_fullscreen(s->xdg_top, NULL);
     else xdg_toplevel_unset_fullscreen(s->xdg_top);
+    wl_display_flush(s->wl_dpy);
+    return 1;
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const char *token) {
+    if (s->dead || !s->act_mgr || !s->wl_surf || !s->xdg_top) return 0;
+    xdg_activation_v1_activate(s->act_mgr, token, s->wl_surf);
     wl_display_flush(s->wl_dpy);
     return 1;
 }

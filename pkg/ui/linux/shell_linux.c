@@ -2115,6 +2115,16 @@ uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg) {
     return wayland_frame(s, op, arg);
 }
 
+uint64_t blood_linux_activate(uint64_t host, const uint8_t *token, uint64_t token_len) {
+    BORROW_SHELL(s, host);
+    if (!s || s->is_panel || s->kind != UI_SURFACE_WAYLAND) return 0;
+    char text[256];
+    if (!token || token_len == 0 || token_len >= sizeof(text) || memchr(token, 0, (size_t)token_len)) return 0;
+    memcpy(text, token, (size_t)token_len);
+    text[token_len] = '\0';
+    return wayland_activate(s, text);
+}
+
 uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
     BORROW_SHELL(s, host);
     if (!s || !s->gpu || face > 255u) return 0;
@@ -2904,6 +2914,12 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
 
 uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg) {
     (void)host; (void)op; (void)arg;
+    errno = ENOSYS;
+    return 0;
+}
+
+uint64_t blood_linux_activate(uint64_t host, const uint8_t *token, uint64_t token_len) {
+    (void)host; (void)token; (void)token_len;
     errno = ENOSYS;
     return 0;
 }
