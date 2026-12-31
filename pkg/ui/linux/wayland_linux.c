@@ -13,6 +13,9 @@ UI_LINUX_DEP_LIB("wayland-client");
 #include "protocols/wlr-layer-shell-unstable-v1-client-protocol.h"
 // The host and its standalone smoke driver both build this backend via shell_linux.c.
 #include "protocols/wlr-layer-shell-unstable-v1-protocol.c"
+#include "protocols/linux-dmabuf-v1-client-protocol.h"
+#undef WL_PRIVATE
+#include "protocols/linux-dmabuf-v1-protocol.c"
 #undef WL_PRIVATE
 
 // Matches ui.LayerRequest. Window.open_layer scopes this copy to one synchronous
@@ -41,6 +44,10 @@ typedef struct {
     bool remapping;
     uint64_t remap_retry_ns;
     char app_id[256]; // from the opening title: later titles do not rename the app
+    // Held only while the window opens, to learn which GPU the compositor draws with.
+    struct zwp_linux_dmabuf_v1 *dmabuf;
+    struct zwp_linux_dmabuf_feedback_v1 *feedback;
+    uint64_t main_device;
 } WaylandRegistry;
 
 #define WL_LAYER_REMAP_BACKOFF_NS 1000000000uLL
@@ -1314,6 +1321,30 @@ static void apply_empty_input_region(LinuxShell *s) {
     }
 }
 
+static void feedback_done(void *d, struct zwp_linux_dmabuf_feedback_v1 *f) { (void)d; (void)f; }
+static void feedback_table(void *d, struct zwp_linux_dmabuf_feedback_v1 *f, int32_t fd, uint32_t size) {
+    (void)d; (void)f; (void)size;
+    close(fd);
+}
+static void feedback_main_device(void *d, struct zwp_linux_dmabuf_feedback_v1 *f, struct wl_array *device) {
+    (void)f;
+    dev_t dev;
+    if (device->size != sizeof(dev)) return;
+    memcpy(&dev, device->data, sizeof(dev));
+    ((WaylandRegistry *)d)->main_device = (uint64_t)dev;
+}
+static void feedback_array(void *d, struct zwp_linux_dmabuf_feedback_v1 *f, struct wl_array *a) { (void)d; (void)f; (void)a; }
+static void feedback_flags(void *d, struct zwp_linux_dmabuf_feedback_v1 *f, uint32_t flags) { (void)d; (void)f; (void)flags; }
+static const struct zwp_linux_dmabuf_feedback_v1_listener feedback_l = {
+    .done = feedback_done, .format_table = feedback_table, .main_device = feedback_main_device,
+    .tranche_done = feedback_done, .tranche_target_device = feedback_array, .tranche_formats = feedback_array,
+    .tranche_flags = feedback_flags,
+};
+static void drop_feedback(WaylandRegistry *state) {
+    if (state->feedback) { zwp_linux_dmabuf_feedback_v1_destroy(state->feedback); state->feedback = NULL; }
+    if (state->dmabuf) { zwp_linux_dmabuf_v1_destroy(state->dmabuf); state->dmabuf = NULL; }
+}
+
 static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
     WaylandRegistry *state = d;
     LinuxShell *s = state->shell;
@@ -1337,6 +1368,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
 #endif
+    } else if (strcmp(iface, zwp_linux_dmabuf_v1_interface.name) == 0 && ver >= 4u && !state->dmabuf && !state->main_device) {
+        state->dmabuf = wl_registry_bind(reg, name, &zwp_linux_dmabuf_v1_interface, 4);
+        state->feedback = state->dmabuf ? zwp_linux_dmabuf_v1_get_default_feedback(state->dmabuf) : NULL;
+        if (state->feedback) zwp_linux_dmabuf_feedback_v1_add_listener(state->feedback, &feedback_l, state);
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
         WlClipState *cs = wl_clip_find(s);
         if (cs && !cs->mgr) {
@@ -1458,6 +1493,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
         else
             wl_proxy_destroy((struct wl_proxy *)reg->manager);
     }
+    if (reg) drop_feedback(reg);
     destroy_toplevel(s);
     wayland_drop_frame(s);
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
@@ -1505,6 +1541,8 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     reg->shell = s;
     if (wl_registry_add_listener(s->wl_reg, &reg_l, reg) < 0) { free(reg); goto fail; }
     if (wl_display_roundtrip(s->wl_dpy) < 0 || wl_display_roundtrip(s->wl_dpy) < 0) goto fail;
+    drop_feedback(reg);
+    ui_gpu_hint_device(reg->main_device);
     if (!s->wl_comp || (!reg->manager && !s->xdg_base)) goto fail;
     int32_t sc = 1;
     if (s->wl_comp_ver >= 3u) {

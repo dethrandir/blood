@@ -90,7 +90,7 @@ test "present copies strokes and images inside its call, teardown drains the GPU
         assert shell.contains("sh.core.fb.strokes.view_of(),\n        sh.core.fb.images.view_of(),")
         assert h.contains("const StrokeInst *strokes, uint64_t stroke_count,\n    const ImageInst *images, uint64_t image_count,\n    const ClipRect *clips, uint64_t clip_count,\n    uint64_t flags,")
         assert gpu.contains("upload_instances(g, enc, g->stroke_buf, s_src, (size_t)sn * sizeof(StrokeInst), \"strokes\")")
-        let destroy: str = gpu[(gpu.find("void ui_gpu_destroy(UiGpu *g) {") ?? 0)..gpu.len].clone()
+        let destroy: str = gpu[(gpu.find("static void gpu_clear(UiGpu *g) {") ?? 0)..gpu.len].clone()
         assert (destroy.find("wgpuDevicePoll(g->device, true, NULL);") ?? 99999) < (destroy.find("free(g);") ?? 0)
         assert (destroy.find("drop_image(&g->images[i]);") ?? 99999) < (destroy.find("free(g);") ?? 0)
         assert (destroy.find("wgpuSurfaceUnconfigure(g->surface);") ?? 99999) < (destroy.find("wgpuDeviceRelease(g->device);") ?? 0)
@@ -346,6 +346,47 @@ test "every C file in pkg/ui/linux compiles under clang-23 -std=c23 -Wall -Wextr
             assert out.status is std.sys.Exit.Code { code: 0 }
             assert out.stderr == ""
         }
+    }
+}
+
+test "the Vulkan driver to open follows the compositor's GPU, else the one driver every GPU shares" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        assert cc_probe(r#"#define _GNU_SOURCE
+#include <assert.h>
+#include <libgen.h>
+#include <sys/stat.h>
+#include "pkg/ui/linux/gpu_pick.h"
+static void card(const char *dir, const char *driver) {
+    char path[256];
+    snprintf(path, sizeof(path), "%s", dir);
+    for (char *p = path + 1; ; p++) {
+        if (*p == '/' || !*p) { char c = *p; *p = '\0'; mkdir(path, 0700); *p = c; if (!c) break; }
+    }
+    char link[300];
+    snprintf(link, sizeof(link), "%s/driver", dir);
+    unlink(link);
+    assert(symlink(driver, link) == 0);
+}
+int main(int argc, char **argv) {
+    (void)argc;
+    assert(chdir(dirname(argv[0])) == 0);
+    char name[64];
+    assert(!ui_gpu_driver_of("sys", 0, name, sizeof(name)));
+    card("sys/class/drm/renderD128/device", "../../bus/pci/drivers/amdgpu");
+    assert(ui_gpu_driver_of("sys", 0, name, sizeof(name)) && strcmp(name, "amdgpu") == 0);
+    card("sys/class/drm/renderD129/device", "../../bus/pci/drivers/nvidia");
+    assert(!ui_gpu_driver_of("sys", 0, name, sizeof(name)));
+    card("sys/dev/char/226:129/device", "../../bus/pci/drivers/nvidia");
+    assert(ui_gpu_driver_of("sys", (uint64_t)makedev(226, 129), name, sizeof(name)) && strcmp(name, "nvidia") == 0);
+    assert(!ui_gpu_driver_of("sys", (uint64_t)makedev(226, 200), name, sizeof(name)));
+    assert(strcmp(ui_gpu_loader_pattern("nvidia"), "*nvidia*") == 0);
+    assert(strcmp(ui_gpu_loader_pattern("xe"), "*intel*") == 0);
+    assert(strcmp(ui_gpu_loader_pattern("amdgpu"), "*radeon*,*amd*") == 0);
+    assert(ui_gpu_loader_pattern("virtio_gpu") == NULL);
+    return 0;
+}
+"#, ["-I."], [], .Some("pick"))?
     }
 }
 
@@ -1328,7 +1369,7 @@ priv fn run_wayland_probe(probe: str) -> bool needs { std.sys.Fs, std.sys.Env, s
     let cpath: str = td.join("wayland.c")?
     let bpath: str = td.join("wayland.bin")?
     // No probe links the GPU, so every one needs its limit, and most need its image upload.
-    std.sys.write_text(cpath, "${probe}\nuint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }\n__attribute__((weak)) uint32_t ui_gpu_upload_image(UiGpu *, uint32_t image, const uint8_t *, uint64_t, uint32_t, uint32_t) { return image; }\n")?
+    std.sys.write_text(cpath, "${probe}\nuint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }\nvoid ui_gpu_hint_device(uint64_t) {}\nvoid ui_gpu_defer_next(void) {}\nint ui_gpu_poll(UiGpu *) { return 1; }\n__attribute__((weak)) uint32_t ui_gpu_upload_image(UiGpu *, uint32_t image, const uint8_t *, uint64_t, uint32_t, uint32_t) { return image; }\n")?
     let argv: Vec<str> = ["clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-pthread", "-I."]
     for f in cflags { argv.push(f.clone()) }
     for a in [

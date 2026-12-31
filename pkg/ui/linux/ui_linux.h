@@ -131,6 +131,7 @@ enum { UI_FRAME_OWN = 1, UI_FRAME_MOVE = 2, UI_FRAME_RESIZE = 3, UI_FRAME_MINIMI
 // UI_FRAME_STATE returns these bits.
 enum { UI_FRAME_IS_MAXIMIZED = 1, UI_FRAME_IS_FULLSCREEN = 2, UI_FRAME_IS_ACTIVE = 4 };
 uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg);
+uint64_t blood_linux_gpu(uint64_t host, uint64_t op);
 // Asks the compositor to bring the window forward with an xdg-activation token that another program
 // handed over, such as a clicked notification. The compositor decides. Wayland only.
 uint64_t blood_linux_activate(uint64_t host, const uint8_t *token, uint64_t token_len);
@@ -238,6 +239,12 @@ uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
 
 UiGpu   *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
 // The most pixels a side this GPU makes an image or a window; UI_MAX_IMAGE_DIM before there is one.
+// The next windowed ui_gpu_create makes the text at once and everything else on a thread; poll
+// until it answers 1 (ready) before drawing, so the caller's own work goes on meanwhile.
+void     ui_gpu_defer_next(void);
+int      ui_gpu_poll(UiGpu *g); // 0 not yet, 1 ready, 2 no driver could be used
+// The DRM device the compositor draws with, a dev_t, or 0.
+void     ui_gpu_hint_device(uint64_t device);
 uint32_t ui_gpu_max_dim(const UiGpu *g);
 // Called once after the native backend chooses an alpha-capable window, before first present.
 void     ui_gpu_enable_transparency(UiGpu *g);

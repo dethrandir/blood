@@ -40,6 +40,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
 
 // C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
 #include "shaders_wgsl.h"
+#include "gpu_pick.h"
 #include "../ui_clips.h"
 
 // Instances each buffer starts with; reserve_instances grows it for a larger frame.
@@ -144,6 +145,12 @@ struct UiGpu {
     bool                surface_configured;
     bool                headless;
     bool                theme_light;
+    // Start-up on a thread of its own: see ui_gpu_defer_next.
+    pthread_t           bring_up_thread;
+    bool                bringing_up;
+    atomic_bool         instance_up, brought_up;
+    bool                up, picked, will_retry, want_transparent;
+    UiSurface           surf;
     uint32_t            width_pt, height_pt;
     uint32_t            px_w, px_h;
     float               scale;
@@ -741,6 +748,9 @@ static WGPUInstance acquire_instance(void) {
     pthread_mutex_lock(&g_instance_mu);
     if (!g_instance) {
         WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+        // The other backends would load their own drivers, only for Vulkan to be asked for below.
+        WGPUInstanceExtras extras = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan };
+        idesc.nextInChain = &extras.chain;
         g_instance = wgpuCreateInstance(&idesc);
     }
     WGPUInstance instance = g_instance;
@@ -758,18 +768,13 @@ static void release_instance(void) {
     pthread_mutex_unlock(&g_instance_mu);
 }
 
-UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
-    UiGpu *g = calloc(1, sizeof(UiGpu));
-    if (!g) return NULL;
-    g->width_pt = width_pt > 0 ? width_pt : 1u;
-    g->height_pt = height_pt > 0 ? height_pt : 1u;
-    g->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
-    g->headless = !surf || surf->kind == UI_SURFACE_HEADLESS;
-    g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
-    g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
-
+// Everything that needs the driver: the instance through the pipelines. A failure leaves what was
+// made for gpu_clear.
+static bool bring_up(UiGpu *g) {
+    const UiSurface *surf = &g->surf;
     g->instance = acquire_instance();
-    if (!g->instance) { free(g); return NULL; }
+    atomic_store_explicit(&g->instance_up, true, memory_order_release);
+    if (!g->instance) return false;
     if (!g->headless) {
         WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;
         WGPUSurfaceSourceWaylandSurface wl = WGPU_SURFACE_SOURCE_WAYLAND_SURFACE_INIT;
@@ -784,8 +789,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
             sd.nextInChain = &xcb.chain;
         } else {
             fprintf(stderr, "ui wgpu: invalid surface descriptor (kind=%d)\n", (int)surf->kind);
-            ui_gpu_destroy(g);
-            return NULL;
+            return false;
         }
         // wgpu-native v29 panics and aborts in wgpuInstanceCreateSurface instead of returning
         // NULL when no backend can create a surface; check for a Vulkan adapter first (the only
@@ -795,16 +799,14 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
             .backends = WGPUInstanceBackend_Vulkan,
         };
         if (wgpuInstanceEnumerateAdapters(g->instance, &enumerate_options, NULL) == 0u) {
-            fprintf(stderr, "ui wgpu: no Vulkan graphics adapter; install a Vulkan driver and "
-                            "loader (libvulkan.so.1)\n");
-            ui_gpu_destroy(g);
-            return NULL;
+            if (!g->will_retry) fprintf(stderr, "ui wgpu: no Vulkan graphics adapter; install a Vulkan driver and "
+                                                "loader (libvulkan.so.1)\n");
+            return false;
         }
         g->surface = wgpuInstanceCreateSurface(g->instance, &sd);
         if (!g->surface) {
             fprintf(stderr, "ui wgpu: no surface for the window\n");
-            ui_gpu_destroy(g);
-            return NULL;
+            return false;
         }
     }
 
@@ -812,7 +814,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
     aopts.backendType = WGPUBackendType_Vulkan;
     aopts.compatibleSurface = g->surface;
     AdapterWait *aw = calloc(1, sizeof(*aw));
-    if (!aw) { ui_gpu_destroy(g); return NULL; }
+    if (!aw) { return false; }
     atomic_init(&aw->refs, 2u);
     atomic_init(&aw->done, false);
     WGPURequestAdapterCallbackInfo aci = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
@@ -832,21 +834,20 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
         aw->adapter = NULL;
     }
     adapter_wait_release(aw);
-    if (!g->adapter) { ui_gpu_destroy(g); return NULL; }
+    if (!g->adapter) { return false; }
 
     // A device allows textures up to 8192 pixels a side unless asked for more.
     WGPULimits lim = WGPU_LIMITS_INIT;
     if (wgpuAdapterGetLimits(g->adapter, &lim) != WGPUStatus_Success) {
         fprintf(stderr, "ui wgpu: could not read the adapter's limits\n");
-        ui_gpu_destroy(g);
-        return NULL;
+        return false;
     }
     WGPULimits want = WGPU_LIMITS_INIT;
     want.maxTextureDimension2D = lim.maxTextureDimension2D < UI_MAX_IMAGE_DIM ? lim.maxTextureDimension2D : UI_MAX_IMAGE_DIM;
     DeviceWait *dw = calloc(1, sizeof(*dw));
-    if (!dw) { ui_gpu_destroy(g); return NULL; }
+    if (!dw) { return false; }
     g->device_lost = calloc(1, sizeof(*g->device_lost));
-    if (!g->device_lost) { free(dw); ui_gpu_destroy(g); return NULL; }
+    if (!g->device_lost) { free(dw); return false; }
     atomic_init(&g->device_lost->refs, 1u);
     atomic_init(&g->device_lost->lost, false);
     atomic_init(&dw->refs, 2u);
@@ -875,23 +876,123 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
         dw->device = NULL;
     }
     device_wait_release(dw);
-    if (!g->device) { ui_gpu_destroy(g); return NULL; }
+    if (!g->device) { return false; }
     g->queue = wgpuDeviceGetQueue(g->device);
 
     if (!g->headless) choose_surface_format(g, surf->kind);
-    g->text = ui_text_create(g->scale);
     // Windowed targets are configured on first render, after the shell has
     // selected the compositing mode. Headless readback needs its target now.
-    if (!g->queue || !g->text || !make_pipelines(g) || !make_resources(g) || (g->headless && !configure_targets(g))) {
+    if (!g->queue || !make_pipelines(g) || !make_resources(g) || (g->headless && !configure_targets(g))) {
         fprintf(stderr, "ui wgpu: could not build the renderer\n");
-        ui_gpu_destroy(g);
-        return NULL;
+        return false;
     }
+    return true;
+}
+
+static bool g_defer_next;
+static uint64_t g_main_device;
+static const char g_loader_select[] = "VK_LOADER_DRIVERS_SELECT";
+
+void ui_gpu_defer_next(void) { g_defer_next = true; }
+void ui_gpu_hint_device(uint64_t device) { g_main_device = device; }
+
+// Has the Vulkan loader open only the driver of the GPU the compositor draws with, unless the user
+// already chose drivers or devices. Only the caller's thread changes the environment.
+static bool pick_driver(void) {
+    if (g_instance) return false;
+    const char *pattern = getenv("BLOOD_UI_VK_PICK");
+    if (!pattern) {
+        static const char *const theirs[] = {
+            "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", g_loader_select,
+            "VK_LOADER_DRIVERS_DISABLE", "VK_LOADER_DEVICE_SELECT", "MESA_VK_DEVICE_SELECT", "DRI_PRIME",
+            "__NV_PRIME_RENDER_OFFLOAD", "__VK_LAYER_NV_optimus",
+        };
+        for (size_t i = 0; i < sizeof(theirs) / sizeof(theirs[0]); i++) if (getenv(theirs[i])) return false;
+        char driver[64];
+        if (!ui_gpu_driver_of("/sys", g_main_device, driver, sizeof(driver))) return false;
+        pattern = ui_gpu_loader_pattern(driver);
+    } else if (getenv(g_loader_select)) {
+        return false;
+    }
+    return pattern && setenv(g_loader_select, pattern, 1) == 0;
+}
+
+static void unpick_driver(UiGpu *g) {
+    if (!g->picked) return;
+    unsetenv(g_loader_select);
+    g->picked = false;
+}
+
+static void gpu_clear(UiGpu *g);
+void ui_gpu_enable_transparency(UiGpu *g);
+
+// Takes the result of bring_up. With the picked driver failing, every driver gets a try.
+static bool finish_up(UiGpu *g) {
+    bool picked = g->picked;
+    unpick_driver(g);
+    if (!g->up && picked) {
+        fprintf(stderr, "ui wgpu: the driver of the compositor's GPU did not work, trying every driver\n");
+        gpu_clear(g);
+        g->up = bring_up(g);
+    }
+    if (g->up && g->want_transparent) ui_gpu_enable_transparency(g);
+    return g->up;
+}
+
+static void *bring_up_entry(void *arg) {
+    UiGpu *g = arg;
+    g->up = bring_up(g);
+    atomic_store_explicit(&g->brought_up, true, memory_order_release);
+    return NULL;
+}
+
+// Waits for a start-up still under way.
+static bool gpu_settle(UiGpu *g) {
+    if (!g->bringing_up) return g->up;
+    pthread_join(g->bring_up_thread, NULL);
+    g->bringing_up = false;
+    return finish_up(g);
+}
+
+int ui_gpu_poll(UiGpu *g) {
+    if (!g) return 2;
+    if (g->bringing_up && !atomic_load_explicit(&g->brought_up, memory_order_acquire)) {
+        // The driver list is read while the instance is made, never again.
+        if (atomic_load_explicit(&g->instance_up, memory_order_acquire)) unpick_driver(g);
+        return 0;
+    }
+    return gpu_settle(g) ? 1 : 2;
+}
+
+UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
+    UiGpu *g = calloc(1, sizeof(UiGpu));
+    if (!g) return NULL;
+    g->width_pt = width_pt > 0 ? width_pt : 1u;
+    g->height_pt = height_pt > 0 ? height_pt : 1u;
+    g->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
+    g->headless = !surf || surf->kind == UI_SURFACE_HEADLESS;
+    g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
+    g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
+
+    if (surf) g->surf = *surf;
+    atomic_init(&g->instance_up, false);
+    atomic_init(&g->brought_up, false);
+    bool defer = g_defer_next && !g->headless;
+    g_defer_next = false;
+    g->picked = !g->headless && pick_driver();
+    g->will_retry = g->picked;
+    if (defer) g->bringing_up = pthread_create(&g->bring_up_thread, NULL, bring_up_entry, g) == 0;
+    g->text = ui_text_create(g->scale);
+    if (!g->text) { ui_gpu_destroy(g); return NULL; }
+    if (g->bringing_up) return g;
+    g->up = bring_up(g);
+    if (!finish_up(g)) { ui_gpu_destroy(g); return NULL; }
     return g;
 }
 
 void ui_gpu_enable_transparency(UiGpu *g) {
     if (!g) return;
+    if (g->bringing_up) { g->want_transparent = true; return; }
     if (g->panel_alpha_mode != WGPUCompositeAlphaMode_Auto && g->alpha_mode != g->panel_alpha_mode) {
         g->alpha_mode = g->panel_alpha_mode;
         // A resize may have configured the swapchain already: the next frame does it again.
@@ -905,7 +1006,7 @@ void ui_gpu_set_theme(UiGpu *g, bool light) {
 }
 
 uint32_t ui_gpu_max_dim(const UiGpu *g) {
-    return g ? g->max_dim : UI_MAX_IMAGE_DIM;
+    return g && !g->bringing_up ? g->max_dim : UI_MAX_IMAGE_DIM;
 }
 
 void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
@@ -994,7 +1095,7 @@ static bool fill_texture(UiGpu *g, WGPUTexture tex, const uint8_t *rgba, uint32_
 }
 
 uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
-    if (!g || !g->device || is_device_lost(g) || !rgba || w == 0 || h == 0 || w > g->max_dim || h > g->max_dim) return 0;
+    if (!g || !gpu_settle(g) || !g->device || is_device_lost(g) || !rgba || w == 0 || h == 0 || w > g->max_dim || h > g->max_dim) return 0;
     if ((uint64_t)w * (uint64_t)h * 4u > len) return 0;
     uint32_t slot;
     if (image == 0) {
@@ -1032,7 +1133,7 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
 
 void ui_gpu_release_image(UiGpu *g, uint32_t image) {
     uint32_t slot = image_index(image);
-    if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
+    if (g && slot != UINT32_MAX && gpu_settle(g)) drop_image(&g->images[slot]);
 }
 
 // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
@@ -1281,7 +1382,7 @@ uint64_t ui_gpu_render_scene(
     const ClipRect *clips, uint32_t clip_count,
     float sidebar_w_pt
 ) {
-    if (!g) return 0;
+    if (!g || !gpu_settle(g)) return 0;
     uint32_t ic_prefix = g->icon_run_prefix;
     g->icon_run_prefix = 0u;
     if (ic_prefix > run_count) ic_prefix = run_count;
@@ -1985,18 +2086,14 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
     return ok;
 }
 
-void ui_gpu_destroy(UiGpu *g) {
-    if (!g) return;
+// Releases what bring_up made and leaves the window's size, scale and fonts.
+static void gpu_clear(UiGpu *g) {
     // Let every submitted frame finish before its buffers and textures go away.
     if (g->device && !is_device_lost(g)) wgpuDevicePoll(g->device, true, NULL);
     // The swapchain is the device's and the queue's: unconfigure it before either is released, or
     // wgpu destroys a surface that still points at them.
     if (g->surface && g->surface_configured) wgpuSurfaceUnconfigure(g->surface);
     for (uint32_t i = 0; i < MAX_IMAGES + UI_MAX_EXTERNAL; i++) drop_image(&g->images[i]);
-#if UI_LINUX_MEASURE_DIRECT_HB
-    ui_measure_forget_text(g->text);
-#endif
-    ui_text_destroy(g->text);
     free(g->tris);
     if (g->tri_buf) wgpuBufferRelease(g->tri_buf);
     if (g->target_px_buf) wgpuBufferRelease(g->target_px_buf);
@@ -2026,11 +2123,31 @@ void ui_gpu_destroy(UiGpu *g) {
     device_lost_release(g->device_lost);
     g->device_lost = NULL;
     if (g->instance) release_instance();
+    UiGpu kept = { .width_pt = g->width_pt, .height_pt = g->height_pt, .scale = g->scale, .headless = g->headless,
+        .surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb, .view_fmt = WGPUTextureFormat_BGRA8UnormSrgb,
+        .text = g->text, .theme_light = g->theme_light, .want_transparent = g->want_transparent, .surf = g->surf };
+    *g = kept;
+}
+
+void ui_gpu_destroy(UiGpu *g) {
+    if (!g) return;
+    if (g->bringing_up) { pthread_join(g->bring_up_thread, NULL); g->bringing_up = false; }
+    unpick_driver(g);
+    UiText *text = g->text;
+    gpu_clear(g);
+#if UI_LINUX_MEASURE_DIRECT_HB
+    ui_measure_forget_text(text);
+#endif
+    ui_text_destroy(text);
     free(g);
 }
 
 #else
 #include <errno.h>
+
+void ui_gpu_defer_next(void) {}
+void ui_gpu_hint_device(uint64_t device) { (void)device; }
+int ui_gpu_poll(UiGpu *g) { (void)g; return 1; }
 
 UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
     (void)surf; (void)width_pt; (void)height_pt; (void)scale;

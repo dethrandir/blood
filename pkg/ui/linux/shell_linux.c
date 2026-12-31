@@ -2109,6 +2109,13 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
     return s ? toggle_fullscreen(s) : 0;
 }
 
+// Op 0 asks the next window to set its GPU up on a thread and takes no host. Op 1 polls it.
+uint64_t blood_linux_gpu(uint64_t host, uint64_t op) {
+    if (op == 0) { ui_gpu_defer_next(); return 1; }
+    BORROW_SHELL(s, host);
+    return s && s->gpu ? (uint64_t)ui_gpu_poll(s->gpu) : 2u;
+}
+
 uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg) {
     BORROW_SHELL(s, host);
     if (!s || s->is_panel || s->kind != UI_SURFACE_WAYLAND) return 0;
@@ -2910,6 +2917,11 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
     (void)host;
     errno = ENOSYS;
     return 0;
+}
+
+uint64_t blood_linux_gpu(uint64_t host, uint64_t op) {
+    (void)host; (void)op;
+    return 1;
 }
 
 uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg) {
