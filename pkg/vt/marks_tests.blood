@@ -666,3 +666,27 @@ test "PromptMarks skips sequence 0 and stays non-mono across u64 rollover evicti
     m.record(mk_mark(5002, MAX_PROMPT_MARKS + 2, 0, .Output { exit_code: .Some(17) }))
     assert m.exit_code_at(m.len() - 2) == .Some(17) && m.last_prompt_seq == 2
 }
+
+test "erasing the whole screen takes the marks with the text and keeps what the shell is doing" {
+    let t = Terminal.new(6, 20)
+    t.feed(std.bytes.of_str("\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07a\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07"))
+    assert t.prompt_marks_len() == 6
+    // Erasing below, as a shell does while it draws its prompt, keeps every mark.
+    t.feed(std.bytes.of_str("\x1b[J"))
+    assert t.prompt_marks_len() == 6
+    // Ctrl+L at a prompt: the prompt is drawn again from the top, without its A mark.
+    t.feed(std.bytes.of_str("\x1b[H\x1b[2J"))
+    assert t.prompt_marks_len() == 1
+    assert t.prompt_mark_at(0) is .Some(a) && a.phase is .Prompt && a.abs_row == 0
+    // A command that clears stays the running command.
+    t.feed(std.bytes.of_str("$ \x1b]133;B\x07clear\r\n\x1b]133;C\x07\x1b[H\x1b[2J"))
+    assert t.prompt_marks_len() == 1
+    assert t.prompt_mark_at(0) is .Some(c) && c.phase is .Output { .. }
+}
+
+test "marks in the scrollback stay when the screen is erased" {
+    let t = Terminal.new(3, 20)
+    t.feed(std.bytes.of_str("\x1b]133;A\x07one\r\n\x1b]133;D;0\x07two\r\nthree\r\nfour\x1b[H\x1b[2J"))
+    assert t.prompt_marks_len() == 1
+    assert t.prompt_mark_at(0) is .Some(a) && a.phase is .Prompt && a.abs_row == 0
+}

@@ -467,6 +467,31 @@ priv fn op_shift_marks_up(mut s: Screen, n: u64) {
     s.marks.remap(target_slice)
 }
 
+/// Drop the marks of the live rows, whose text an erase of the whole screen takes away, then put back
+/// the one that says what the shell is doing: its prompt, or a running command.
+priv fn op_drop_live_marks(mut s: Screen) {
+    if s.marks.len() == 0u64 { return }
+    let top: u64 = s.live_abs_row(0u64)
+    let mc: u64 = s.marks.len()
+    let targets: Vec<Option<MarkTarget>> = Vec.new<Option<MarkTarget>>()
+    targets.reserve(mc)
+    for i in 0u64..mc {
+        let .Some(mk) = s.marks.get(i) else { targets.push(.None); continue }
+        if mk.abs_row < top {
+            targets.push(.Some(MarkTarget { abs_row: mk.abs_row, col: mk.col, row_id: mk.row_id }))
+        } else {
+            targets.push(.None)
+        }
+    }
+    s.marks.remap(targets[0u64..targets.len()])
+    let row_id: RowId = s.row_meta(top).row_id()
+    if s.semantic is .Prompt || s.semantic is .Input {
+        s.marks.record(PromptMark { row_id, abs_row: top, col: 0u64, phase: .Prompt })
+    } else if s.semantic is .Output {
+        s.marks.record(PromptMark { row_id, abs_row: top, col: 0u64, phase: .Output { exit_code: .None } })
+    }
+}
+
 /// Shift prompt marks at or below `from_abs` down by `n` rows in place after a top-anchored
 /// partial-region scroll pushes top rows into scrollback and preserves pinned rows.
 priv fn op_shift_pinned_marks_down(mut s: Screen, from_abs: u64, n: u64) {
@@ -1195,6 +1220,12 @@ priv fn op_erase_display(mut s: Screen, mode: u64, kind: EraseKind) {
         return
     }
     let eff: EraseKind = if s.protected_mode is .Iso { .Selective } else { kind }
+    // Only the whole-screen erase of `clear` and Ctrl+L: shells erase below the cursor while they
+    // draw each prompt, and that must keep the prompt's mark.
+    if mode == 2u64 {
+        if s.pages.deferred_scroll > 0u64 { s.flush_sb0_ring() }
+        op_drop_live_marks(mut s)
+    }
     if mode < 2u64 {
         if (eff is .All) && mode == 0u64 && s.cursor.col == 0u64 {
             screen_erase_row_reset_size(mut s, s.cursor.row, 0u64, s.cols)
