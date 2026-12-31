@@ -383,7 +383,7 @@ pub fn Terminal.resize_with_pixels(mut t: Terminal, size: GridSize, pixel_size: 
     term_clear_kitty_pending(mut t.sink)
     t.pixel_size = pixel_size
     if grid_changed {
-        if c != t.primary.cols { screen_blank_redrawn_prompt(mut t.primary) }
+        if c != t.primary.cols { screen_blank_redrawn_prompt(mut t.primary, c) }
         let none_saved: Option<SavedCursor> = .None
         screen_reflow_resize_with_kitty(mut t.primary, r, c, t.modes, mut none_saved, mut t.sink.kitty)
         t.sink.kitty_last_pruned = t.primary.evicted_rows

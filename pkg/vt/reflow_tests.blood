@@ -1293,3 +1293,11 @@ test "narrowing reflows a prompt whose shell made no promise, and output after a
     assert ran.scrollback_row_text(0u64) != "" || ran.row_text(0u64) != ""
     assert ran.row_text(2u64) == "----------"
 }
+
+test "a cursor far along a blanked prompt stays on its row when the pane narrows" {
+    let t = rft_no_sb_term(6u64, 40u64)
+    t.feed_str("\x1b]133;A;redraw=1\x07--------\r\n> \x1b]133;B\x07a command longer than ten")
+    assert t.cursor().row == 1u64
+    t.resize(6u64, 10u64)
+    assert t.cursor().row == 1u64 && t.cursor().col == 9u64
+}

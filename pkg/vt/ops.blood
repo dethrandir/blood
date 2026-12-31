@@ -3582,8 +3582,8 @@ priv fn op_prompt_redraws(rest: [u8]) -> bool {
 
 /// Blanks the prompt under the cursor, through the bottom of the screen, when the shell said it will
 /// repaint it. Call before a column change: the shell moves up by the rows it drew, so reflow must
-/// not turn them into more rows.
-fn screen_blank_redrawn_prompt(mut s: Screen) {
+/// not turn them into more rows, and the cursor must not wrap onto a later one either.
+fn screen_blank_redrawn_prompt(mut s: Screen, cols: u64) {
     if !s.prompt_redraws || !(s.semantic is .Prompt || s.semantic is .Input) { return }
     if s.pages.deferred_scroll > 0u64 { s.flush_sb0_ring() }
     let top: u64 = s.live_abs_row(0u64)
@@ -3598,6 +3598,10 @@ fn screen_blank_redrawn_prompt(mut s: Screen) {
         s.cached_erase_raw = 0u64
         for r in mk.abs_row - top..s.rows { screen_erase_row_reset_size(mut s, r, 0u64, s.cols) }
         s.cached_erase_raw = erase
+        if s.cursor.col >= cols {
+            s.cursor.col = cols - 1u64
+            s.cursor.pending_wrap = false
+        }
         return
     }
 }
