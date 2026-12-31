@@ -822,7 +822,7 @@ static inline uint32_t linux_key_event_mods(uint32_t mods, bool is_repeat) {
 // Typed text: a character that is not text on the wire is dropped.
 static void push_text(LinuxShell *s, uint32_t ch, uint32_t mods, uint64_t ts) {
     if (ch >= 32u && ch != 127u && (ch < 0xD800u || ch > 0xDFFFu) && (ch < 0xF700u || ch > 0xF8FFu) && ch <= 0x10FFFFu) {
-        push(s, (HostEvent){ .kind = EV_TEXT, .mods = mods, .b = (int32_t)ch, .t_ns = ts });
+        push(s, (HostEvent){ .kind = EV_TEXT, .mods = mods, .a = s->text_key, .b = (int32_t)ch, .t_ns = ts });
     }
 }
 
@@ -837,7 +837,8 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
     // The chords the shell owns, as the Mac's menu bar owns Quit and Enter Full Screen, run here
     // and nowhere else.
     bool primary = (mods & MOD_PRIMARY) != 0;
-    if (primary && (mods & MOD_SUPER) == 0 && (sym == XKB_KEY_q || sym == XKB_KEY_Q)) {
+    // An app with its own frame also decides itself what Ctrl+Q does.
+    if (primary && !s->own_frame && (mods & MOD_SUPER) == 0 && (sym == XKB_KEY_q || sym == XKB_KEY_Q)) {
         push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = ts });
     } else if ((sym == XKB_KEY_F11 && mods == 0u) || ((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F))) {
         if (!is_repeat) (void)toggle_fullscreen(s);
@@ -861,7 +862,17 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
 UI_LINUX_INTERNAL void key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat) {
     if (!s->xkb_st) return;
     xkb_keysym_t sym = linux_chord_sym(s->xkb_st, key, xkb_state_key_get_one_sym(s->xkb_st, key));
+    // With Alt, text also names its key without Shift, so an app can bind Alt+Shift+1 on any layout.
+    if ((xkb_mods(s->xkb_st) & MOD_ALT) != 0) {
+        const xkb_keysym_t *base = NULL;
+        struct xkb_keymap *map = xkb_state_get_keymap(s->xkb_st);
+        xkb_layout_index_t lay = xkb_state_key_get_layout(s->xkb_st, key);
+        if (map && lay != XKB_LAYOUT_INVALID && xkb_keymap_key_get_syms_by_level(map, key, lay, 0u, &base) == 1 && base) {
+            s->text_key = (int32_t)xkb_keysym_to_utf32(base[0]);
+        }
+    }
     key_down_sym_repeat(s, sym, xkb_state_key_get_utf32(s->xkb_st, key), is_repeat);
+    s->text_key = 0;
 }
 
 UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {

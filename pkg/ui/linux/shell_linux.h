@@ -101,6 +101,7 @@ typedef struct LinuxShell {
     float         min_w_pt;
     float         min_h_pt;
     bool          own_frame;  // the app draws its own title bar and edges
+    int32_t       text_key;   // the key behind Alt text, without Shift; 0 otherwise
     bool          fullscreen; // as last asked for; a hidden Wayland window comes back this way
     bool          animating;
     atomic_bool   dead;

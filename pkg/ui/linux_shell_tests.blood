@@ -5056,6 +5056,8 @@ struct xkb_state {
 
 typedef struct LinuxShell {
     struct xkb_state *xkb_st;
+    bool own_frame;
+    int32_t text_key;
 } LinuxShell;
 
 static xkb_keysym_t xkb_state_key_get_one_sym(struct xkb_state *st, uint32_t key) {
@@ -9231,7 +9233,7 @@ typedef uint32_t xkb_keysym_t;
 #define XKB_KEY_F11 0xFFBEu
 #define XKB_KEY_space 0x20u
 struct xkb_state { uint32_t mods; };
-typedef struct LinuxShell { struct xkb_state *xkb_st; } LinuxShell;
+typedef struct LinuxShell { struct xkb_state *xkb_st; bool own_frame; int32_t text_key; } LinuxShell;
 static uint32_t xkb_mods(struct xkb_state *st) { return st ? st->mods : 0u; }
 static uint32_t linux_key_event_mods(uint32_t m, bool r) { return r ? (m | MOD_REPEAT) : m; }
 static uint64_t mono_ns(void) { return 1uLL; }
@@ -9248,7 +9250,7 @@ static void push(LinuxShell *s, HostEvent ev) { (void)s; if (g_n < 16) g_ev[g_n+
         ksrc.push(r##"
 int main(void) {
     struct xkb_state st = { 0u };
-    LinuxShell s = { &st };
+    LinuxShell s = { .xkb_st = &st };
     key_down_sym_repeat(&s, 0xE9u, 0xE9u, false);
     key_down_sym_repeat(&s, 0x10065E5u, 0x65E5u, false);
     key_down_sym_repeat(&s, 0x101F600u, 0x1F600u, false);
@@ -9264,7 +9266,10 @@ int main(void) {
     st.mods = MOD_PRIMARY;
     key_down_sym_repeat(&s, 'C', 'C', true);
     key_down_sym_repeat(&s, XKB_KEY_Q, 'Q', false);
-    if (g_n != 6) return 1;
+    s.own_frame = true;
+    key_down_sym_repeat(&s, XKB_KEY_Q, 'Q', false);
+    if (g_n != 7) return 1;
+    if (g_ev[6].kind != EV_KEY || g_ev[6].a != 'q') return 8;
     if (g_ev[0].kind != EV_TEXT || g_ev[0].b != 0xE9) return 2;
     if (g_ev[1].kind != EV_TEXT || g_ev[1].b != 0x65E5) return 3;
     if (g_ev[2].kind != EV_TEXT || g_ev[2].b != 0x1F600) return 4;
