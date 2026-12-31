@@ -43,7 +43,8 @@ __blood_term_precmd() {
     local bt_pwd
     bt_pwd="$(__blood_term_urlencode "$PWD")"
     printf '\033]7;file://%s%s\007' "$bt_host" "$bt_pwd"
-    printf '\033]133;A\007'
+    # zsh repaints the whole prompt after a resize, so the terminal may blank it first.
+    printf '\033]133;A;redraw=1\007'
     case "$PROMPT" in
         *'133;B'*) ;;
         *) PROMPT="${PROMPT}%{"$'\033]133;B\007'"%}" ;;

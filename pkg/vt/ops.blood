@@ -3567,6 +3567,41 @@ priv fn op_dispatch_osc104(mut sink: TermSink, mut palette: Palette, has_rest: b
     }
 }
 
+/// Whether `A;...` carries `redraw=1`: the shell repaints the whole prompt after a resize.
+priv fn op_prompt_redraws(rest: [u8]) -> bool {
+    let n: u64 = rest.len()
+    let at: u64 = 2u64
+    while at < n {
+        let end: u64 = find_byte(rest, at, ';')
+        let want: [u8] = "redraw=1"
+        if rest[at..end] == want { return true }
+        at = end + 1u64
+    }
+    false
+}
+
+/// Blanks the prompt under the cursor, through the bottom of the screen, when the shell said it will
+/// repaint it. Call before a column change: the shell moves up by the rows it drew, so reflow must
+/// not turn them into more rows.
+fn screen_blank_redrawn_prompt(mut s: Screen) {
+    if !s.prompt_redraws || !(s.semantic is .Prompt || s.semantic is .Input) { return }
+    if s.pages.deferred_scroll > 0u64 { s.flush_sb0_ring() }
+    let top: u64 = s.live_abs_row(0u64)
+    let cur: u64 = s.live_abs_row(s.cursor.row)
+    let i: u64 = s.marks.len()
+    while i > 0u64 {
+        i -= 1u64
+        let .Some(mk) = s.marks.get(i) else { continue }
+        if !(mk.phase is .Prompt) || mk.abs_row > cur { continue }
+        if mk.abs_row < top { return }
+        let erase: u64 = s.cached_erase_raw
+        s.cached_erase_raw = 0u64
+        for r in mk.abs_row - top..s.rows { screen_erase_row_reset_size(mut s, r, 0u64, s.cols) }
+        s.cached_erase_raw = erase
+        return
+    }
+}
+
 priv fn op_dispatch_osc133(mut s: Screen, modes: Modes, mut sink: TermSink, rest: [u8]) {
     let n: u64 = rest.len()
     if n == 0u64 { return }
@@ -3582,6 +3617,7 @@ priv fn op_dispatch_osc133(mut s: Screen, modes: Modes, mut sink: TermSink, rest
     let row_id: RowId = s.row_meta(abs_row).row_id()
     let col: u64 = s.cursor.col
     if kind == 'A' {
+        s.prompt_redraws = op_prompt_redraws(rest)
         s.semantic = .Prompt
         s.invalidate_style_cache()
         s.marks.record(PromptMark { row_id, abs_row, col, phase: .Prompt })

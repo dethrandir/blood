@@ -1260,3 +1260,36 @@ test "rf_reflow_into hollows source pages and drains free list only when recycle
     assert rft_resident_pages(tp.primary.pages) == 0u64
     assert pad_dst.free.len() == 1u64
 }
+
+priv fn rft_prompt(mark: str) -> Terminal {
+    let t = rft_no_sb_term(6u64, 20u64)
+    t.feed_str("out\r\n")
+    t.feed_str(mark)
+    t.feed_str("\r\n--------------------\r\n> \x1b]133;B\x07cmd")
+    t
+}
+
+test "narrowing blanks a prompt the shell repaints, so its redraw lands on the old prompt" {
+    let t = rft_prompt("\x1b]133;A;redraw=1\x07")
+    t.resize(6u64, 10u64)
+    assert t.cursor().row == 3u64
+    // What zsh sends after SIGWINCH: up by the rows it drew above the cursor, clear, draw again.
+    t.feed_str("\r\x1b[2A\x1b[J\r\n--------\r\n> cmd")
+    assert t.row_text(0u64) == "out"
+    assert t.row_text(1u64) == ""
+    assert t.row_text(2u64) == "--------"
+    assert t.row_text(3u64) == "> cmd"
+    assert t.row_text(4u64) == ""
+}
+
+test "narrowing reflows a prompt whose shell made no promise, and output after a command" {
+    let t = rft_prompt("\x1b]133;A\x07")
+    t.resize(6u64, 10u64)
+    assert t.row_text(3u64) == "----------"
+
+    let ran = rft_prompt("\x1b]133;A;redraw=1\x07")
+    ran.feed_str("\r\n\x1b]133;C\x07")
+    ran.resize(6u64, 10u64)
+    assert ran.scrollback_row_text(0u64) != "" || ran.row_text(0u64) != ""
+    assert ran.row_text(2u64) == "----------"
+}
