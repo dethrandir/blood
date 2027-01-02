@@ -23,6 +23,7 @@
 #endif
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/CADisplayLink.h>
 #import <QuartzCore/CATransaction.h>
@@ -3801,8 +3802,8 @@ static uint64_t blood_ui_poll_impl(
                                 dst->ime_preedit.len > 0u);
                             if (dst->terminal_option_policy) {
                                 option_text = terminal_option_text(flags, dst->option_as_alt);
-                                if ((mods & UI_MOD_CTRL) || ((mods & UI_MOD_ALT) && !option_text)) ime_on = false;
-                                if (option_text && !named) key_mods &= ~UI_MOD_ALT;
+                                if ((mods & UI_MOD_CTRL) || ((mods & UI_MOD_OPT) && !option_text)) ime_on = false;
+                                if (option_text && !named) key_mods &= ~UI_MOD_OPT;
                             }
                             // Default to true so candidate-panel navigation keys consumed silently by
                             // the IME without calling insertText:/setMarkedText:/doCommandBySelector:
