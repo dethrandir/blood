@@ -206,6 +206,8 @@ typedef struct MacShell {
     _Atomic uint32_t   cursor_kind;
     UiMacA11y         *a11y;
     UiImeCursor        ime_cursor;
+    uint32_t           option_as_alt;
+    bool               terminal_option_policy;
     UiImeBuf           ime_preedit;
     uint32_t           ime_preedit_sel_start;
     uint32_t           ime_preedit_sel_end;
@@ -3220,6 +3222,27 @@ static bool key_tries_menu(NSEventModifierFlags flags, int32_t named, uint32_t i
 
 // Non-Cmd keys go to IME when a cursor is active and either a composition is in progress
 // (including Ctrl chords and named keys) or the key is a non-Ctrl, non-named key.
+void blood_mac_terminal_option_policy(uint64_t host, uint64_t sides) {
+    MacShell *shell = borrow_shell(host);
+    if (!shell) return;
+    pthread_mutex_lock(&shell->mu);
+    shell->terminal_option_policy = true;
+    shell->option_as_alt = (uint32_t)sides & 3u;
+    pthread_mutex_unlock(&shell->mu);
+    end_shell_borrow(shell);
+}
+
+static bool terminal_option_text(NSEventModifierFlags flags, uint32_t sides) {
+    if (!(flags & NSEventModifierFlagOption) ||
+        (flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))) return false;
+    uint32_t down = 0;
+    if (flags & NX_DEVICELALTKEYMASK) down |= 1u;
+    if (flags & NX_DEVICERALTKEYMASK) down |= 2u;
+    // Synthetic events may only carry the device-independent Option bit.
+    if (!down) return sides != 3u;
+    return (sides & down) == 0u;
+}
+
 static bool key_tries_ime(uint32_t mods, int32_t named, bool ime_active, bool ime_composing) {
     if ((mods & UI_MOD_CMD) != 0u || !ime_active) return false;
     return ime_composing || ((mods & UI_MOD_CTRL) == 0u && named == 0);
@@ -3770,11 +3793,17 @@ static uint64_t blood_ui_poll_impl(
                             }
                         }
                         bool by_ime = false;
+                        bool option_text = false;
                         if (dst && !by_menu && !is_edit && dst->metal_view) {
                             pthread_mutex_lock(&dst->mu);
                             bool ime_on = key_tries_ime(
                                 mods, named, dst->ime_cursor.active != 0u,
                                 dst->ime_preedit.len > 0u);
+                            if (dst->terminal_option_policy) {
+                                option_text = terminal_option_text(flags, dst->option_as_alt);
+                                if ((mods & UI_MOD_CTRL) || ((mods & UI_MOD_ALT) && !option_text)) ime_on = false;
+                                if (option_text && !named) key_mods &= ~UI_MOD_ALT;
+                            }
                             // Default to true so candidate-panel navigation keys consumed silently by
                             // the IME without calling insertText:/setMarkedText:/doCommandBySelector:
                             // never leak through to the app; doCommandBySelector: clears it to false.
@@ -3812,7 +3841,7 @@ static uint64_t blood_ui_poll_impl(
                             });
                         } else if (named != 0) {
                             inbox_push(dst, (HostEvent){ .kind = 7u, .mods = key_mods, .a = named, .b = hw_kc, .t_ns = ts });
-                        } else if ((mods & (1u | 4u | 8u)) != 0) {
+                        } else if (!option_text && (mods & (1u | 4u | 8u)) != 0) {
                             // Cmd, Option, or Ctrl chords name the unshifted base key, lowercase, so
                             // Cmd+Shift+] is ']' and Option+E is 'e' (active IME Option input ran above).
                             NSString *base = [e charactersByApplyingModifiers:0];
