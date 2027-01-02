@@ -3637,6 +3637,24 @@ priv fn op_prompt_redraws(rest: [u8]) -> bool {
     false
 }
 
+// Keep each prompt row distinct when widening so zsh can move up by the
+// number of rows it painted, including rows that overflowed into scrollback.
+@overflow(wrap)
+priv fn screen_blank_prompt_scrollback(mut s: Screen, start: u64, end: u64) {
+    if s.pages.cold_count > 0u64 { s.pages.materialize_all() }
+    for row in start..end {
+        let loc: RowLoc = s.pages.locate(row)
+        let page: u64 = loc.page_id.to_u64()
+        let index: u64 = loc.row_in_page.to_u64()
+        let old: RowMeta = std.buf.get<RowMeta>(s.pages.pages[page].meta, index)
+        clear_range_overlaps(mut s, loc, 0u64, s.cols)
+        fill_u64_range(mut s.pages.pages[page].cells, loc.cell_off, s.cols, 0u64)
+        std.buf.set<RowMeta>(mut s.pages.pages[page].meta, index, RowMeta {
+            id: old.id, gen: old.gen + 1u32, flags: 0u16, used_cols: 0u16,
+        })
+    }
+}
+
 /// Blanks the prompt under the cursor, through the bottom of the screen, when the shell said it will
 /// repaint it. Call before a column change: the shell moves up by the rows it drew, so reflow must
 /// not turn them into more rows, and the cursor must not wrap onto a later one either.
@@ -3650,10 +3668,13 @@ fn screen_blank_redrawn_prompt(mut s: Screen, cols: u64) {
         i -= 1u64
         let .Some(mk) = s.marks.get(i) else { continue }
         if !(mk.phase is .Prompt) || mk.abs_row > cur { continue }
-        if mk.abs_row < top { return }
+        if mk.abs_row < top {
+            if cols <= s.cols { return }
+            screen_blank_prompt_scrollback(mut s, mk.abs_row, top)
+        }
         let erase: u64 = s.cached_erase_raw
         s.cached_erase_raw = 0u64
-        for r in mk.abs_row - top..s.rows { screen_erase_row_reset_size(mut s, r, 0u64, s.cols) }
+        for r in (if mk.abs_row < top { 0u64 } else { mk.abs_row - top })..s.rows { screen_erase_row_reset_size(mut s, r, 0u64, s.cols) }
         s.cached_erase_raw = erase
         if s.cursor.col >= cols {
             s.cursor.col = cols - 1u64
