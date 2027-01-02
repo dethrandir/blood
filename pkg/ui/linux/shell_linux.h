@@ -353,6 +353,7 @@ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL void     wayland_clear_remap_backoff(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_frame(LinuxShell *s, uint64_t op, uint64_t arg);
+UI_LINUX_INTERNAL uint64_t wayland_panel(LinuxShell *s, uint64_t op, uint64_t arg);
 UI_LINUX_INTERNAL uint32_t wayland_refresh_mhz(const LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const char *token);
 UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);

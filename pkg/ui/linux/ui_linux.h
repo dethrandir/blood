@@ -126,7 +126,7 @@ void     blood_linux_wake_ui(void);
 uint64_t blood_linux_toggle_fullscreen(uint64_t host);
 // Window management for an app that draws its own frame. Wayland only: other backends return 0.
 // UI_FRAME_MOVE and UI_FRAME_RESIZE continue the button press the app is handling.
-enum { UI_FRAME_OWN = 1, UI_FRAME_MOVE = 2, UI_FRAME_RESIZE = 3, UI_FRAME_MINIMIZE = 4, UI_FRAME_MAXIMIZE = 5, UI_FRAME_STATE = 6 };
+enum { UI_FRAME_OWN = 1, UI_FRAME_MOVE = 2, UI_FRAME_RESIZE = 3, UI_FRAME_MINIMIZE = 4, UI_FRAME_MAXIMIZE = 5, UI_FRAME_STATE = 6, UI_FRAME_PLACE = 7 };
 // Edges for UI_FRAME_RESIZE: 1 top, 2 bottom, 4 left, 8 right, added together for a corner.
 // UI_FRAME_STATE returns these bits.
 enum { UI_FRAME_IS_MAXIMIZED = 1, UI_FRAME_IS_FULLSCREEN = 2, UI_FRAME_IS_ACTIVE = 4 };

@@ -40,6 +40,8 @@ typedef struct {
     struct zwlr_layer_surface_v1 *surface;
     LayerRequest request;
     uint32_t requested_w, requested_h;
+    // Percent of the output's free area, for a panel hung from the top edge. 0 keeps `request`.
+    uint32_t place_w, place_h;
     bool closed;
     bool remapping;
     uint64_t remap_retry_ns;
@@ -1279,7 +1281,7 @@ static const struct zwlr_layer_surface_v1_listener layer_l = {
 static void layer_size(LinuxShell *s, WaylandRegistry *reg, bool initial) {
     uint32_t horizontal = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
     uint32_t vertical = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
-    uint32_t edges = reg->request.anchors;
+    uint32_t edges = reg->place_h ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP : reg->request.anchors;
     float scale = ui_scale_of(s);
     // Only opposite anchors permit a compositor-assigned dimension.
     uint32_t w = (edges & horizontal) == horizontal ? 0 : (uint32_t)lroundf(s->w_pt * scale);
@@ -1295,9 +1297,16 @@ static void layer_apply(LinuxShell *s, WaylandRegistry *reg) {
     struct zwlr_layer_surface_v1 *surface = reg->surface;
     if (zwlr_layer_surface_v1_get_version(surface) >= ZWLR_LAYER_SURFACE_V1_SET_LAYER_SINCE_VERSION)
         zwlr_layer_surface_v1_set_layer(surface, r->layer);
-    zwlr_layer_surface_v1_set_anchor(surface, r->anchors);
-    layer_size(s, reg, true);
-    zwlr_layer_surface_v1_set_margin(surface, r->top, r->right, r->bottom, r->left);
+    if (reg->place_h) {
+        // Held by all four edges with no size, the first configure names the whole free area.
+        zwlr_layer_surface_v1_set_anchor(surface, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+            ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+        zwlr_layer_surface_v1_set_size(surface, 0, 0);
+    } else {
+        zwlr_layer_surface_v1_set_anchor(surface, r->anchors);
+        layer_size(s, reg, true);
+        zwlr_layer_surface_v1_set_margin(surface, r->top, r->right, r->bottom, r->left);
+    }
     zwlr_layer_surface_v1_set_exclusive_zone(surface, r->zone);
     uint32_t keyboard = r->keyboard;
     if (s->no_key || (keyboard == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND &&
@@ -1319,6 +1328,19 @@ static bool create_layer(LinuxShell *s, WaylandRegistry *reg) {
     }
     layer_apply(s, reg);
     return true;
+}
+
+// Once the free area is known, asks for the panel's share of it, centred under the top edge.
+static bool layer_place(LinuxShell *s, WaylandRegistry *reg) {
+    uint32_t w = (uint32_t)((uint64_t)s->w_pt * reg->place_w / 100u);
+    uint32_t h = (uint32_t)((uint64_t)s->h_pt * reg->place_h / 100u);
+    if (w < 1u) w = 1u;
+    if (h < 1u) h = 1u;
+    set_size(s, w, h);
+    zwlr_layer_surface_v1_set_anchor(reg->surface, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
+    layer_size(s, reg, true);
+    wl_surface_commit(s->wl_surf);
+    return wl_display_roundtrip(s->wl_dpy) >= 0 && !reg->closed;
 }
 
 static void apply_empty_input_region(LinuxShell *s) {
@@ -1770,6 +1792,7 @@ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s) {
             if (reg->manager && reg->closed) goto fail;
         }
         if (!s->configured) goto fail;
+        if (reg->manager && reg->place_h && !layer_place(s, reg)) goto fail;
         reg->remapping = false;
         reg->remap_retry_ns = 0uLL;
     }
@@ -1810,6 +1833,31 @@ UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const char *token) {
     if (s->dead || !s->act_mgr || !s->wl_surf || !s->xdg_top) return 0;
     xdg_activation_v1_activate(s->act_mgr, token, s->wl_surf);
     wl_display_flush(s->wl_dpy);
+    return 1;
+}
+
+// What a layer-shell panel can be asked. OWN says its keys are all the app's. PLACE, on a hidden
+// panel, takes percentages as (width << 16) | height: the next show picks the output anew and
+// hangs the panel that size from its top edge.
+UI_LINUX_INTERNAL uint64_t wayland_panel(LinuxShell *s, uint64_t op, uint64_t arg) {
+    if (s->dead) return 0;
+    if (op == UI_FRAME_OWN) {
+        s->own_frame = arg != 0u;
+        return 1;
+    }
+    WaylandRegistry *reg = wayland_registry(s);
+    if (op != UI_FRAME_PLACE || !reg || !reg->manager || ui_shell_core_is_visible(&s->core)) return 0;
+    uint32_t w = (uint32_t)(arg >> 16), h = (uint32_t)(arg & 0xffffu);
+    if (w < 1u || w > 100u || h < 1u || h > 100u) return 0;
+    reg->place_w = w;
+    reg->place_h = h;
+    if (reg->surface) {
+        destroy_layer(reg);
+        wl_surface_attach(s->wl_surf, NULL, 0, 0);
+        wl_surface_commit(s->wl_surf);
+        if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return 0; }
+    }
+    s->configured = false;
     return 1;
 }
 

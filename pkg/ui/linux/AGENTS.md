@@ -31,6 +31,8 @@ Each specified edge anchors with that margin. Opposite anchors let the composito
 
 Run `blood test pkg/ui/window/wayland_tests.blood` with `DISPLAY` unset and `WAYLAND_DISPLAY` pointing to an isolated compositor. Set `BLOOD_UI_TEST_WAYLAND_ROLE=layer` for Sway or `=xdg` for Weston to exercise real windows. The live test skips by default.
 
+`blood_linux_frame` also answers a layer-shell panel: op 1 (own frame) sends it Ctrl+Q, and op 7, on a hidden panel, takes `(width% << 16) | height%`. Each later show then asks the compositor for an output again, reads its free area from a first all-edges configure and hangs the panel at that share of it under the top edge, before any buffer is attached.
+
 `protocols/` contains unmodified `wayland-scanner` 1.23.1 output from [wlr-protocols](https://github.com/swaywm/wlr-protocols/blob/b010a03648b88d143236de193bddbfea0c08bc84/unstable/wlr-layer-shell-unstable-v1.xml). Regenerate with `client-header` and `private-code` as for xdg-shell. `wayland_linux.c` includes both files inside the optional desktop-header guard so the standalone Linux smoke build and the package link the same protocol.
 
 ## Traps

@@ -2129,8 +2129,8 @@ uint64_t blood_linux_refresh(uint64_t host) {
 
 uint64_t blood_linux_frame(uint64_t host, uint64_t op, uint64_t arg) {
     BORROW_SHELL(s, host);
-    if (!s || s->is_panel || s->kind != UI_SURFACE_WAYLAND) return 0;
-    return wayland_frame(s, op, arg);
+    if (!s || s->kind != UI_SURFACE_WAYLAND) return 0;
+    return s->is_panel ? wayland_panel(s, op, arg) : wayland_frame(s, op, arg);
 }
 
 uint64_t blood_linux_activate(uint64_t host, const uint8_t *token, uint64_t token_len) {
