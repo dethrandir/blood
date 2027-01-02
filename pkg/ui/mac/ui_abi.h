@@ -29,6 +29,11 @@ extern "C" {
 // external slot 1..UI_MAX_EXTERNAL with UI_EXT_* flags. Returns 1 when bound.
 uint64_t blood_mac_set_external_texture(uint64_t host, uint64_t slot, uint64_t kind, uint64_t object, uint64_t flags);
 
+// Registers a process-scoped fallback font file prepended to the CoreText cascade list.
+// Pass host = 0 to update process state before opening a window, or a live host handle to
+// also invalidate its font caches. Pass path = NULL / path_len = 0 to clear.
+bool blood_mac_set_fallback_font(uint64_t host, const uint8_t *path, uint64_t path_len);
+
 // C-only native window handle & optional Metal post-pass hook.
 typedef void (*UiMetalPostPassFn)(void *ctx, void *mtl_device, void *mtl_cmd_buf, void *mtl_target_tex, uint32_t w_pt, uint32_t h_pt, float scale);
 void *blood_mac_nswindow(uint64_t host);
@@ -104,6 +109,7 @@ uint64_t ui_metal_render_frame(
     float sidebar_w_pt, uint32_t flags
 );
 bool     ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+bool     ui_metal_set_fallback_font(UiMetal *m_or_null, const uint8_t *path, uint64_t path_len);
 bool     ui_metal_set_face_features(UiMetal *m, uint32_t face, const uint8_t *spec, uint64_t spec_len);
 uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, float size, uint64_t face, const uint64_t *bytes, uint64_t count, float *out, uint64_t cap);
 bool     ui_metal_measure_text_cached(UiMetal *m, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight, float *width);

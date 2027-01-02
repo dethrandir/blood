@@ -581,6 +581,7 @@ struct UiMetal {
     // Guards fonts[] and the face table lookups: render, measuring and metrics may run on
     // different threads. calloc leaves both locks at OS_UNFAIR_LOCK_INIT.
     os_unfair_lock             font_mu;
+    uint64_t                   fallback_gen;
     uint64_t                   width_gen;
     CTFrameCacheEntry          txb_frames[CTFRAME_CACHE_SIZE];
     uint64_t                   txb_frame_clock;
@@ -1027,13 +1028,60 @@ static CTFontRef with_optical_size(CTFontRef base, CGFloat pt) {
     return base;
 }
 
+static os_unfair_lock g_fallback_mu = OS_UNFAIR_LOCK_INIT;
+static CTFontDescriptorRef g_fallback_desc = NULL;
+static CFURLRef g_fallback_url = NULL;
+static uint64_t g_fallback_gen = 0uLL;
+
+// Prepends `fb_desc` ahead of the font's default cascade list so glyphs missing from `base`
+// check the bundled fallback before system fonts, without replacing system fallback order.
+static CTFontRef with_fallback_cascade(CTFontRef base, CGFloat pt, CTFontDescriptorRef fb_desc) {
+    if (!base || !fb_desc) return base;
+    CFArrayRef existing = CTFontCopyDefaultCascadeListForLanguages(base, NULL);
+    CFIndex count = existing ? CFArrayGetCount(existing) : 0;
+    CFMutableArrayRef cascade = CFArrayCreateMutable(NULL, count + 1, &kCFTypeArrayCallBacks);
+    if (!cascade) {
+        if (existing) CFRelease(existing);
+        return base;
+    }
+    CFArrayAppendValue(cascade, fb_desc);
+    for (CFIndex i = 0; i < count; i++) {
+        CFArrayAppendValue(cascade, CFArrayGetValueAtIndex(existing, i));
+    }
+    if (existing) CFRelease(existing);
+    const void *keys[1] = { kCTFontCascadeListAttribute };
+    const void *vals[1] = { cascade };
+    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFRelease(cascade);
+    CTFontDescriptorRef desc = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
+    if (attrs) CFRelease(attrs);
+    CTFontRef out = desc ? CTFontCreateCopyWithAttributes(base, pt, NULL, desc) : NULL;
+    if (desc) CFRelease(desc);
+    if (out) { CFRelease(base); return out; }
+    return base;
+}
+
 // Caller holds font_mu.
 static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face) {
     // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
     if (!m || size_milli == 0u) return NULL;
+    os_unfair_lock_lock(&g_fallback_mu);
+    uint64_t fb_gen = g_fallback_gen;
+    CTFontDescriptorRef fb_desc = g_fallback_desc ? (CTFontDescriptorRef)CFRetain(g_fallback_desc) : NULL;
+    os_unfair_lock_unlock(&g_fallback_mu);
+    if (m->fallback_gen != fb_gen) {
+        for (uint32_t i = 0; i < m->font_count; i++) {
+            if (m->fonts[i].font) CFRelease(m->fonts[i].font);
+            m->fonts[i] = (CachedFont){ 0 };
+        }
+        m->font_count = 0;
+        m->fallback_gen = fb_gen;
+    }
     for (uint32_t i = 0; i < m->font_count; i++) {
         if (m->fonts[i].size_milli == size_milli && m->fonts[i].face == face) {
             m->fonts[i].last_use = ++m->font_clock;
+            if (fb_desc) CFRelease(fb_desc);
             return m->fonts[i].font;
         }
     }
@@ -1078,9 +1126,16 @@ static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face) 
         base = with_weight(base, pt, face < FACE_MONO ? face : 0);
     }
     if (!base) base = CTFontCreateWithName(CFSTR("Helvetica"), pt, NULL);
-    if (!base) return NULL;
+    if (!base) {
+        if (fb_desc) CFRelease(fb_desc);
+        return NULL;
+    }
     if (system_face) base = with_optical_size(base, pt);
     if (m->faces[face].features) base = with_feature_array(base, pt, m->faces[face].features);
+    if (fb_desc) {
+        base = with_fallback_cascade(base, pt, fb_desc);
+        CFRelease(fb_desc);
+    }
     // The cache always owns the face it returns: a new one takes a free slot, and a full cache
     // releases its coldest face before overwriting it, so a frame never adds an uncached +1
     // reference that nothing ever gives back. Evicting a face leaves the glyph atlas alone: each
@@ -1247,6 +1302,81 @@ static CTFontDescriptorRef file_desc(const uint8_t *path, uint64_t len) {
     }
     CFRelease(all);
     return first;
+}
+
+bool ui_metal_set_fallback_font(UiMetal *m_or_null, const uint8_t *path, uint64_t path_len) {
+    if (!path || path_len == 0) {
+        os_unfair_lock_lock(&g_fallback_mu);
+        CTFontDescriptorRef old_desc = g_fallback_desc;
+        CFURLRef old_url = g_fallback_url;
+        g_fallback_desc = NULL;
+        g_fallback_url = NULL;
+        g_fallback_gen++;
+        os_unfair_lock_unlock(&g_fallback_mu);
+        if (old_desc) CFRelease(old_desc);
+        if (old_url) {
+            CTFontManagerUnregisterFontsForURL(old_url, kCTFontManagerScopeProcess, NULL);
+            CFRelease(old_url);
+        }
+        if (m_or_null) invalidate_face_caches(m_or_null);
+        return true;
+    }
+    if (path_len > 4096 || memchr(path, 0, (size_t)path_len) != NULL) return false;
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, path, (CFIndex)path_len, false);
+    if (!url) return false;
+    CFArrayRef all = CTFontManagerCreateFontDescriptorsFromURL(url);
+    if (!all || CFArrayGetCount(all) == 0) {
+        if (all) CFRelease(all);
+        CFRelease(url);
+        return false;
+    }
+    CTFontDescriptorRef first = (CTFontDescriptorRef)CFArrayGetValueAtIndex(all, 0);
+    CFStringRef ps_name = first ? (CFStringRef)CTFontDescriptorCopyAttribute(first, kCTFontNameAttribute) : NULL;
+    CFRelease(all);
+    if (!ps_name) {
+        CFRelease(url);
+        return false;
+    }
+    CFErrorRef err = NULL;
+    bool newly_registered = CTFontManagerRegisterFontsForURL(url, kCTFontManagerScopeProcess, &err);
+    bool registered = newly_registered;
+    if (!registered && err) {
+        registered = (CFErrorGetCode(err) == kCTFontManagerErrorAlreadyRegistered);
+    }
+    if (err) CFRelease(err);
+    if (!registered) {
+        CFRelease(ps_name);
+        CFRelease(url);
+        return false;
+    }
+    const void *keys[1] = { kCTFontNameAttribute };
+    const void *vals[1] = { ps_name };
+    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFRelease(ps_name);
+    CTFontDescriptorRef new_desc = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
+    if (attrs) CFRelease(attrs);
+    if (!new_desc) {
+        if (newly_registered) {
+            CTFontManagerUnregisterFontsForURL(url, kCTFontManagerScopeProcess, NULL);
+        }
+        CFRelease(url);
+        return false;
+    }
+    os_unfair_lock_lock(&g_fallback_mu);
+    CTFontDescriptorRef old_desc = g_fallback_desc;
+    CFURLRef old_url = g_fallback_url;
+    g_fallback_desc = new_desc;
+    g_fallback_url = url;
+    g_fallback_gen++;
+    os_unfair_lock_unlock(&g_fallback_mu);
+    if (old_desc) CFRelease(old_desc);
+    if (old_url && !CFEqual(old_url, url)) {
+        CTFontManagerUnregisterFontsForURL(old_url, kCTFontManagerScopeProcess, NULL);
+    }
+    if (old_url) CFRelease(old_url);
+    if (m_or_null) invalidate_face_caches(m_or_null);
+    return true;
 }
 
 bool ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {

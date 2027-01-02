@@ -5657,6 +5657,18 @@ static void unwatch_all_fds_for_host(uint64_t host) {
     }
 }
 
+bool blood_mac_set_fallback_font(uint64_t host, const uint8_t *path, uint64_t path_len) {
+    if (host == 0) {
+        @autoreleasepool {
+            return ui_metal_set_fallback_font(NULL, path, path_len);
+        }
+    }
+    BORROW_SHELL(s, host);
+    @autoreleasepool {
+        return ui_metal_set_fallback_font(s ? s->metal : NULL, path, path_len);
+    }
+}
+
 void *blood_mac_nswindow(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s || s->headless || !s->window) return NULL;
